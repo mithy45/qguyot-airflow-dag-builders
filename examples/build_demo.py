@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build a DAG plan from a config file and print it.
+"""Build a real Airflow DAG from a config file and print its structure.
 
-Runnable with nothing but the standard library:
+Requires apache-airflow (3.x) + apache-airflow-providers-google.
 
     python3 examples/build_demo.py examples/orders_enrichment.json
 """
@@ -11,28 +11,32 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from dagbuilders import DataformDagBuilder  # noqa: E402
+from dagbuilders import DataformConfig  # noqa: E402
 
 
 def main(config_path: str) -> int:
     with open(config_path) as f:
-        config = json.load(f)
+        raw = json.load(f)
 
-    plan = DataformDagBuilder(config).build()
+    config = DataformConfig.from_dict(raw)  # validates on construction
 
-    scheduling = (
-        f"assets={plan.input_assets}" if plan.input_assets else f"cron={plan.schedule!r}"
-    )
-    print(f"DAG: {plan.dag_id}  ({scheduling}, tz={plan.timezone}, tags={plan.tags})\n")
+    try:
+        from dagbuilders import DataformBuilder
+    except ModuleNotFoundError:
+        print("Config is valid:", config)
+        print("\nInstall apache-airflow + apache-airflow-providers-google to build the DAG.")
+        return 0
 
-    print("Tasks:")
-    for task in plan.tasks:
-        detail = f"  — {task.params}" if task.params else ""
-        print(f"  • {task.id}  [{task.kind}]{detail}")
+    builder = DataformBuilder(config)
 
-    print("\nDependencies:")
-    for upstream, downstream in plan.edges:
-        print(f"  {upstream} → {downstream}")
+    dag = builder.build()
+    print(f"Whole DAG: {dag.dag_id}  tasks={[t.task_id for t in dag.tasks]}")
+    for task in dag.tasks:
+        for down in task.downstream_task_ids:
+            print(f"  {task.task_id} -> {down}")
+
+    single = builder.build(task_id="run_dataform")
+    print(f"\nSingle-task build (task_id='run_dataform'): tasks={[t.task_id for t in single.tasks]}")
     return 0
 
 

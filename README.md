@@ -1,83 +1,98 @@
 # airflow-dag-builders
 
 A small, example library that shows **how to industrialize Airflow DAG development**:
-instead of hand-coding a DAG for every data flow, you write a short config and a
-builder assembles the DAG for you — consistently, for everyone.
+instead of hand-coding a DAG for every data flow, a team writes a short config and a
+builder assembles the DAG — consistently, for everyone.
 
 The idea in one line: **one config = one flow = one DAG**, generated.
 
 ## The design
 
-- **A mother class, `BaseDagBuilder`** — owns everything that should be identical
-  across patterns: config access & validation, the DAG envelope, data-aware
-  scheduling on input Assets, and the "free" wrapper tasks (`start`, outcome
-  recording). Add a pattern once, reuse it everywhere.
-- **A pattern subclass, `DataformDagBuilder`** — only implements what is specific to
-  a Dataform flow. A new pattern is a small, focused class, not a whole DAG.
-- **A framework-agnostic `DagPlan`** — builders produce plain data (tasks + edges),
-  so the logic is trivial to unit-test without an Airflow runtime. An
-  `airflow_adapter` turns a plan into a real Airflow DAG.
-- **Flows chain through Airflow Assets.** A flow can declare **input Assets**
-  (optional) and **output Assets**. Input Assets drive data-aware scheduling — the
-  flow runs when its inputs are refreshed, not on a clock. The run task emits the
-  output Assets, which automatically triggers any downstream flow scheduled on them.
-  No external message bus.
+- **A mother class, `DagBuilder`** — owns the DAG envelope and the two mandatory
+  bookend tasks (`start` and `end`, plain `EmptyOperator`s) that every flow gets for
+  free, plus data-aware scheduling on input Assets. A new flow kind only adds its own
+  tasks between `start` and `end`.
+- **A kind subclass, `DataformBuilder`** — declares its task ids and implements
+  `make_task(task_id)`, returning **one operator per task**. A new kind is a small,
+  focused class, not a whole DAG. Each kind lives in its own folder.
+- **A self-validating config dataclass per kind, `DataformConfig`** — validates
+  *its own* requirements on construction, so a bad flow fails loudly at build time.
+- **`build()` vs `build(task_id=...)`** — `build()` builds the whole DAG;
+  `build(task_id=...)` builds only that one task. Useful on Cloud Composer, where the
+  DAG file is parsed repeatedly and building a single task keeps parsing cheap.
+- **Flows chain through Airflow Assets.** Input Assets (optional) drive data-aware
+  scheduling; the run task emits the output Assets, which automatically triggers any
+  downstream flow scheduled on them. No external message bus.
 - **Dataform runs directly in a task.** The run uses the managed Dataform API
-  operators (compile + invoke) — **no Cloud Run job in the middle**. The task *is*
-  the Dataform run, and it is the task that produces the output Assets.
+  operators (compile + invoke) — **no Cloud Run job**. The task *is* the Dataform run,
+  and it is the task that emits the output Assets.
 
 ```
-          start
-            │
-      run_dataform        ← managed Dataform API, directly in the task
-       │        │           (emits the output Assets on success)
- record_success  record_failure
+start → compile → run_dataform → end
+                     └ emits the output Assets on success
 
- scheduling: input Assets (data-aware) if declared, else the cron
+scheduling: input Assets (data-aware) if declared, else the cron
 ```
 
-## What a flow looks like
+## The builders
 
-A team writes a single config (`examples/orders_enrichment.json`):
+```python
+class DagBuilder:
+    def build(self, task_id=None):
+        with self._dag() as dag:
+            if task_id is not None:
+                self._make(task_id)                 # one task
+            else:
+                ids = ["start", *self.task_ids, "end"]
+                tasks = [self._make(i) for i in ids]
+                for up, down in zip(tasks, tasks[1:]):
+                    up >> down                       # start >> ... >> end
+        return dag
 
-```json
-{
-  "name": "orders_daily_enrichment",
-  "schedule": "0 6 * * *",
-  "input_assets": ["bq://sales/raw/orders"],
-  "output_assets": ["bq://sales/mart/orders_enriched"],
-  "dataform": { "repository": "sales-transformations", "tag": "orders_enriched" }
-}
+class DataformBuilder(DagBuilder):
+    task_ids = ["compile", "run_dataform"]
+    def make_task(self, task_id):
+        ...  # returns exactly one operator for each id
 ```
 
-See a consumer repository in action: **[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**.
+## Where the DAG is generated
+
+Each **flow repo** owns its config and a tiny DAG file. The CI/CD ships it to the
+**Cloud Composer** bucket on GCS; Composer discovers the DAG and the shared
+`dagbuilders` library (synced to the same environment) turns the config into the DAG.
+See it in action: **[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**.
 
 ## Run it
 
-No dependencies for the builder and its tests — standard library only.
+The config layer is pure Python (standard library only):
 
 ```bash
-# Build a DAG plan from a config and print it
-python3 examples/build_demo.py examples/orders_enrichment.json
-
-# Run the tests
+# Config validation tests — no Airflow needed
 python3 -m unittest discover -s tests
 ```
 
-The real Airflow wiring lives in `src/dagbuilders/airflow_adapter.py` (requires
-`apache-airflow` 3.x + `apache-airflow-providers-google`); it is intentionally kept
-out of the unit tests, which validate the builders through their plans.
+Building the DAG needs Airflow:
+
+```bash
+pip install "apache-airflow==3.*" apache-airflow-providers-google
+python3 examples/build_demo.py examples/orders_enrichment.json
+```
 
 ## Layout
 
+One folder per flow kind keeps them cleanly separated:
+
 ```
 src/dagbuilders/
-├── plan.py             # DagPlan / TaskSpec (framework-agnostic)
-├── base.py             # BaseDagBuilder — the mother class
-├── dataform.py         # DataformDagBuilder — the pattern
-└── airflow_adapter.py  # DagPlan -> real Airflow DAG (Dataform API + Assets, no Cloud Run)
-examples/               # a config + a runnable build demo
-tests/                  # pure-python tests on the plan
+├── config.py            # DagConfig — the shared base config
+├── builder.py           # DagBuilder — the mother class (start/end, build / build(task_id))
+└── dataform/            # the Dataform kind
+    ├── builder.py       # DataformBuilder — one operator per task, Dataform API, no Cloud Run
+    └── config.py        # DataformConfig — self-validating dataclass
+examples/                # a config + a runnable build demo
+tests/                   # pure-python config tests + Airflow builder tests (auto-skipped)
 ```
+
+Adding a new kind = a new folder with its `builder.py` + `config.py`.
 
 > Example code, written from scratch to illustrate the approach — not production code.

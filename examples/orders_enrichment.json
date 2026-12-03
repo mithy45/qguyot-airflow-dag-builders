@@ -6,6 +6,8 @@
   "input_assets": ["bq://sales/raw/orders"],
   "output_assets": ["bq://sales/mart/orders_enriched"],
   "dataform": {
+    "project": "data-platform-prod",
+    "region": "europe-west1",
     "repository": "sales-transformations",
     "tag": "orders_enriched",
     "vars": { "env": "prod" }
