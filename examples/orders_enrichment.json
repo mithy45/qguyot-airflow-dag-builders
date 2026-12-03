@@ -1,0 +1,13 @@
+{
+  "name": "orders_daily_enrichment",
+  "schedule": "0 6 * * *",
+  "timezone": "Europe/Paris",
+  "tags": ["sales"],
+  "input_assets": ["bq://sales/raw/orders"],
+  "output_assets": ["bq://sales/mart/orders_enriched"],
+  "dataform": {
+    "repository": "sales-transformations",
+    "tag": "orders_enriched",
+    "vars": { "env": "prod" }
+  }
+}
