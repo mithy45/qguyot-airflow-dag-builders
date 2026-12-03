@@ -32,7 +32,7 @@ def builder():
 
 @unittest.skipUnless(HAS_AIRFLOW, "requires apache-airflow + providers-google")
 class DataformBuilderTest(unittest.TestCase):
-    def test_whole_dag_has_start_end_and_pattern_tasks(self):
+    def test_whole_dag_has_start_end_and_kind_tasks(self):
         dag = builder().build()
         self.assertEqual({t.task_id for t in dag.tasks},
                          {"start", "compile", "run_dataform", "end"})
