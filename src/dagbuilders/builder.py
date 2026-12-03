@@ -3,7 +3,7 @@
 `DagBuilder` owns the DAG envelope and the two mandatory bookend tasks — a
 ``start`` and an ``end`` ``EmptyOperator`` — that every flow gets for free.
 
-``build()`` with no argument builds the **whole DAG**: ``start``, the pattern's
+``build()`` with no argument builds the **whole DAG**: ``start``, this kind's
 tasks, ``end``, wired in order. ``build(task_id=...)`` builds **only that one
 task** inside the DAG — handy for Cloud Composer, where the DAG file is parsed
 repeatedly and building a single task keeps parsing cheap.
