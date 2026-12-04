@@ -47,8 +47,6 @@ class DagBuilder:
             tags=[self.kind, *self.config.tags],
         )
 
-    BOOKENDS = ("start", "end")
-
     def build(self) -> DAG:
         parsing_context = get_parsing_context()
 
@@ -58,10 +56,10 @@ class DagBuilder:
 
             if task_id is not None:
                 # Parsing triggered for one precise task: build only that task.
-                # `start`/`end` are the mother's own tasks, not the kind's.
                 tasks[task_id] = self._build_task(task_id)
             else:
-                # Normal scheduler parse: build the whole DAG.
+                # Normal scheduler parse: build the whole DAG. The mother imposes a
+                # start and an end task on every DAG; the kind fills in between.
                 tasks["start"] = self._build_task("start")
                 tasks["end"] = self._build_task("end")
                 for task_id in self.task_ids:
@@ -72,10 +70,13 @@ class DagBuilder:
         return self._dag
 
     def _build_task(self, task_id: str):
-        """Build any task by id. The bookend tasks (start/end) belong to the mother
-        and are plain EmptyOperators; everything else is delegated to the kind."""
-        if task_id in self.BOOKENDS:
-            return EmptyOperator(task_id=task_id)
+        """Build any task by id. `start`/`end` are the mother's own tasks. They are
+        EmptyOperators here, but nothing forces that — each is an explicit choice, so a
+        kind could just as well give start/end a real operator."""
+        if task_id == "start":
+            return EmptyOperator(task_id="start")
+        if task_id == "end":
+            return EmptyOperator(task_id="end")
         return self.make_task(task_id)
 
     def set_dependencies(self, tasks: dict) -> None:

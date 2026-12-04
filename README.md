@@ -44,8 +44,6 @@ scheduling: input Assets (data-aware) if declared, else the cron
 
 ```python
 class DagBuilder:                                    # the mother
-    BOOKENDS = ("start", "end")
-
     def build(self):
         task_id = get_parsing_context().task_id      # set on the worker
         with self._dag:
@@ -53,15 +51,19 @@ class DagBuilder:                                    # the mother
             if task_id is not None:
                 tasks[task_id] = self._build_task(task_id)  # one task only
             else:
-                for tid in [*self.BOOKENDS, *self.task_ids]:
+                tasks["start"] = self._build_task("start")
+                tasks["end"] = self._build_task("end")
+                for tid in self.task_ids:
                     tasks[tid] = self._build_task(tid)
                 self.set_dependencies(tasks)                # applies the edges
         return self._dag
 
     def _build_task(self, task_id):
-        # start/end belong to the mother; everything else is the kind's.
-        if task_id in self.BOOKENDS:
-            return EmptyOperator(task_id=task_id)
+        # start/end are the mother's — EmptyOperator here, but nothing forces that.
+        if task_id == "start":
+            return EmptyOperator(task_id="start")
+        if task_id == "end":
+            return EmptyOperator(task_id="end")
         return self.make_task(task_id)
 
     def set_dependencies(self, tasks):
