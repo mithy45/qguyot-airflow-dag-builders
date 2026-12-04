@@ -11,9 +11,11 @@ The idea in one line: **one config = one flow = one DAG**, generated.
 - **A mother class, `DagBuilder`** — instantiates the DAG **once** (`self._dag`),
   owns the two mandatory bookend tasks (`start` and `end`, plain `EmptyOperator`s),
   and handles data-aware scheduling on input Assets.
-- **A kind subclass, `DataformBuilder`** — implements two things: `make_task(task_id)`
-  (returns **one operator per task**) and `wire(start, end)` (creates its tasks and
-  **sets their dependencies**). Each kind lives in its own folder.
+- **A kind subclass, `DataformBuilder`** — provides three things: a `task_ids` property
+  (its tasks, **possibly conditional on the config**), `make_task(task_id)` (returns
+  **one operator per task**), and `get_dependencies()` (the edges, including those to
+  `start`/`end`). The **mother applies** those edges — so the chaining lives on the
+  mother's side. Each kind lives in its own folder.
 - **Polymorphism** — `self.make_task(...)` resolves to the subclass's method; the
   mother only declares the contract. `start`/`end` are created by the mother, never
   through `make_task`.
@@ -31,37 +33,55 @@ The idea in one line: **one config = one flow = one DAG**, generated.
   and it is the task that emits the output Assets.
 
 ```
-start → compile → run_dataform → end
-                     └ emits the output Assets on success
+start → compile → [validate] → run_dataform → end
+                                  └ emits the output Assets on success
 
+[validate] appears only when enable_validation is set
 scheduling: input Assets (data-aware) if declared, else the cron
 ```
 
 ## The builders
 
 ```python
-class DagBuilder:
-    def __init__(self, config):
-        self.config = config
-        self._dag = self._init_dag()                 # instantiated once
-
+class DagBuilder:                                    # the mother
     def build(self):
         task_id = get_parsing_context().task_id      # set on the worker
         with self._dag:
+            tasks = {}
             if task_id is not None:
-                self._make(task_id)                  # minimalist: one task
+                tasks[task_id] = self.make_task(task_id)   # one task only
             else:
-                start = EmptyOperator(task_id="start")
-                end = EmptyOperator(task_id="end")
-                self.wire(start, end)                # subclass owns dependencies
+                tasks["start"] = EmptyOperator(task_id="start")
+                tasks["end"] = EmptyOperator(task_id="end")
+                for tid in self.task_ids:
+                    tasks[tid] = self.make_task(tid)
+                self.set_dependencies(tasks)               # applies the edges
         return self._dag
 
-class DataformBuilder(DagBuilder):
-    def make_task(self, task_id):
-        ...  # returns exactly one operator for each id
+    def set_dependencies(self, tasks):
+        for up, down in self.get_dependencies():
+            tasks[up] >> tasks[down]
 
-    def wire(self, start, end):
-        start >> self.make_task("compile") >> self.make_task("run_dataform") >> end
+class DataformBuilder(DagBuilder):                   # the kind
+    @property
+    def task_ids(self):
+        ids = ["compile"]
+        if self.config.enable_validation:
+            ids.append("validate")
+        ids.append("run_dataform")
+        return ids
+
+    def make_task(self, task_id):
+        ...  # dispatch to make_compile_task / make_validation_task / make_run_task
+
+    def get_dependencies(self):
+        deps = [("start", "compile")]
+        if self.config.enable_validation:
+            deps += [("compile", "validate"), ("validate", "run_dataform")]
+        else:
+            deps.append(("compile", "run_dataform"))
+        deps.append(("run_dataform", "end"))
+        return deps
 ```
 
 ## Where the DAG is generated

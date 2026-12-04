@@ -1,19 +1,18 @@
 """The mother builder.
 
-`DagBuilder` instantiates the DAG **once** (as the private ``self._dag``) and owns
-the two mandatory bookend tasks — a ``start`` and an ``end`` ``EmptyOperator``.
+`DagBuilder` instantiates the DAG **once** (as the private ``self._dag``) and drives
+the build. ``build()`` takes no argument and reads ``get_parsing_context().task_id``:
 
-``build()`` takes no argument. It reads ``get_parsing_context().task_id``:
+- On the worker, the DAG file is parsed for a **single task**; ``task_id`` is set, so
+  only that task is built (a minimalist DAG that keeps parsing cheap).
+- Otherwise the whole DAG is built: the mother creates ``start``/``end`` and all of the
+  kind's tasks, then **applies the dependencies** the subclass declares.
 
-- On the worker, the DAG file is parsed for a **single task** right before it runs;
-  ``task_id`` is set, so we generate a **minimalist DAG with only that task**.
-- Otherwise (scheduler/UI parse) ``task_id`` is ``None`` and we build the whole DAG:
-  the mother creates ``start`` and ``end``, and the subclass wires its own tasks and
-  dependencies between them via ``wire()``.
-
-A flow-kind subclass implements:
-- ``make_task(task_id)`` — return the single operator for one task id, and
-- ``wire(start, end)`` — create the tasks and set the dependencies.
+A flow-kind subclass provides three things:
+- ``task_ids`` — a property listing its tasks (may depend on the config),
+- ``make_task(task_id)`` — return the single operator for a task id,
+- ``get_dependencies()`` — the edges ``(upstream, downstream)``, including the ones to
+  ``start`` and ``end``. The mother is what actually wires them.
 """
 from __future__ import annotations
 
@@ -49,28 +48,40 @@ class DagBuilder:
         )
 
     def build(self) -> DAG:
-        task_id = get_parsing_context().task_id
+        parsing_context = get_parsing_context()
+
         with self._dag:
+            tasks = {}
+            task_id = parsing_context.task_id
+
             if task_id is not None:
-                # Worker parsing one task — build only that task.
-                self._make(task_id)
+                # Parsing triggered for one precise task: build only that task.
+                tasks[task_id] = self.make_task(task_id)
             else:
-                # Whole DAG: the mother adds start/end, the subclass wires the rest.
-                start = EmptyOperator(task_id="start")
-                end = EmptyOperator(task_id="end")
-                self.wire(start, end)
+                # Normal scheduler parse: build the whole DAG.
+                tasks["start"] = EmptyOperator(task_id="start")
+                tasks["end"] = EmptyOperator(task_id="end")
+                for task_id in self.task_ids:
+                    tasks[task_id] = self.make_task(task_id)
+
+                self.set_dependencies(tasks)
+
         return self._dag
 
-    def _make(self, task_id: str):
-        if task_id in ("start", "end"):
-            return EmptyOperator(task_id=task_id)
-        return self.make_task(task_id)
+    def set_dependencies(self, tasks: dict) -> None:
+        """Apply the edges declared by the subclass — this is where start/end get chained."""
+        for upstream, downstream in self.get_dependencies():
+            tasks[upstream] >> tasks[downstream]
 
     # --- the subclass implements these -------------------------------------
+    @property
+    def task_ids(self) -> list[str]:
+        raise NotImplementedError("a flow-kind builder must define the task_ids property")
+
     def make_task(self, task_id: str):
         """Return the single operator for ``task_id`` (one task = one operator)."""
         raise NotImplementedError("a flow-kind builder must implement make_task()")
 
-    def wire(self, start: EmptyOperator, end: EmptyOperator) -> None:
-        """Create this kind's tasks and set their dependencies, between start and end."""
-        raise NotImplementedError("a flow-kind builder must implement wire()")
+    def get_dependencies(self) -> list[tuple[str, str]]:
+        """Return the (upstream, downstream) edges, including those to start and end."""
+        raise NotImplementedError("a flow-kind builder must implement get_dependencies()")

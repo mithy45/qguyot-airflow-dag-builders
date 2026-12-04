@@ -13,6 +13,7 @@ class DataformConfig(DagConfig):
     repository: str = ""
     dataform_tag: str | None = None
     vars: dict = field(default_factory=dict)
+    enable_validation: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -38,4 +39,5 @@ class DataformConfig(DagConfig):
             repository=dataform.get("repository", ""),
             dataform_tag=dataform.get("tag"),
             vars=dict(dataform.get("vars", {})),
+            enable_validation=bool(dataform.get("enable_validation", False)),
         )
