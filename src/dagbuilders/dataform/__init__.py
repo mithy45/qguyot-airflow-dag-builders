@@ -1,4 +1,4 @@
-from .builder import DataformBuilder
-from .config import DataformConfig
+from dagbuilders.dataform.builder import DataformBuilder
+from dagbuilders.dataform.config import DataformConfig
 
 __all__ = ["DataformBuilder", "DataformConfig"]

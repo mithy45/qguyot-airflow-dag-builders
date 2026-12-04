@@ -17,8 +17,8 @@ from airflow.providers.google.cloud.operators.dataform import (
     DataformCreateWorkflowInvocationOperator,
 )
 
-from ..builder import DagBuilder
-from .config import DataformConfig
+from dagbuilders.builder import DagBuilder
+from dagbuilders.dataform.config import DataformConfig
 
 
 def _validate_compilation(**_):

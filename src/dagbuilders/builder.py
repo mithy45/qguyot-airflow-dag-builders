@@ -22,7 +22,7 @@ from airflow import DAG
 from airflow.operators.empty import EmptyOperator
 from airflow.sdk import Asset, get_parsing_context
 
-from .config import DagConfig
+from dagbuilders.config import DagConfig
 
 
 class DagBuilder:
