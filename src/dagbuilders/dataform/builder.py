@@ -1,11 +1,11 @@
 """The Dataform flow builder.
 
-Tasks and dependencies are **conditional on the config** — enabling validation adds
+Tasks and dependencies are **conditional on the config** - enabling validation adds
 a ``validate`` task between ``compile`` and ``run_dataform``, and the edges change
 with it. The mother applies those edges (including the ones to ``start``/``end``).
 
 The Dataform run goes through the managed Dataform API operators (compile, then
-invoke) — directly in the task, with **no Cloud Run job** in the middle. The run
+invoke) - directly in the task, with **no Cloud Run job** in the middle. The run
 task declares the flow's output Assets as ``outlets``. One task = one operator.
 """
 from __future__ import annotations

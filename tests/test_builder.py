@@ -67,6 +67,18 @@ class DataformBuilderTest(unittest.TestCase):
         finally:
             del os.environ[PARSING_TASK_ENV]
 
+    def test_worker_parse_for_a_bookend_task_builds_an_empty_operator(self):
+        from airflow.operators.empty import EmptyOperator
+
+        for bookend in ("start", "end"):
+            os.environ[PARSING_TASK_ENV] = bookend
+            try:
+                dag = builder().build()
+                self.assertEqual({t.task_id for t in dag.tasks}, {bookend})
+                self.assertIsInstance(dag.get_task(bookend), EmptyOperator)
+            finally:
+                del os.environ[PARSING_TASK_ENV]
+
     def test_dag_is_instantiated_once(self):
         b = builder()
         self.assertIs(b.build(), b._dag)
