@@ -92,12 +92,34 @@ class DataformBuilder(DagBuilder):                   # the kind
         return deps
 ```
 
-## Where the DAG is generated
+## Deploying on Cloud Composer
 
-Each **flow repo** owns its config and a tiny DAG file. The CI/CD ships it to the
-**Cloud Composer** bucket on GCS; Composer discovers the DAG and the shared
-`dagbuilders` library (synced to the same environment) turns the config into the DAG.
-See it in action: **[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**.
+Two folders, one rule each:
+
+- the **library** (`dagbuilders/`) goes to the environment's **`plugins/`** folder —
+  Composer puts `plugins/` on the Python path, so `from dagbuilders import ...` works;
+- each **flow's DAG file** (plus its config) goes to **`dags/`**.
+
+| | Library | DAG files |
+|---|---|---|
+| **Local (`composer-dev`)** | `<env>/plugins/dagbuilders/` | `<env>/dags/` |
+| **GCP Composer** | `gs://<composer-bucket>/plugins/dagbuilders/` | `gs://<composer-bucket>/dags/` |
+
+On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer repo:
+**[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**.
+
+### Two Composer gotchas (learned the hard way)
+
+- **Use absolute imports inside the library** (`from dagbuilders.builder import ...`, not
+  `from ..builder import ...`). Composer imports each file in `plugins/` on its own, not as
+  a package, so relative imports raise *attempted relative import with no known parent package*.
+- **Every DAG file must contain the word "airflow"** (and "dag"). Airflow's `safe_mode`
+  only parses a file in `dags/` if it contains both strings; a file that merely imports this
+  library and calls `.build()` can contain neither, and Airflow skips it with **no error and
+  no DAG**. A one-line comment (`# Airflow DAG`) is enough.
+
+> Verified on a real Airflow 3 (Composer 3) environment — the whole-DAG build, the
+> conditional `validate` task, and the single-task worker parse.
 
 ## Run it
 
