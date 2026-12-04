@@ -13,12 +13,13 @@ The idea in one line: **one config = one flow = one DAG**, generated.
   and handles data-aware scheduling on input Assets.
 - **A kind subclass, `DataformBuilder`** — provides three things: a `task_ids` property
   (its tasks, **possibly conditional on the config**), `make_task(task_id)` (returns
-  **one operator per task**), and `get_dependencies()` (the edges, including those to
-  `start`/`end`). The **mother applies** those edges — so the chaining lives on the
-  mother's side. Each kind lives in its own folder.
+  **one operator per task**), and `get_dependencies()` (the edges **between its own
+  tasks** — never `start`/`end`). Each kind lives in its own folder.
+- **The subclass never mentions `start`/`end`.** The mother creates them, wires the
+  kind's internal edges, then **auto-connects** `start` to the entry task(s) and the exit
+  task(s) to `end` — so no implementation repeats that boilerplate.
 - **Polymorphism** — `self.make_task(...)` resolves to the subclass's method; the
-  mother only declares the contract. `start`/`end` are created by the mother, never
-  through `make_task`.
+  mother only declares the contract.
 - **A self-validating config dataclass per kind, `DataformConfig`** — validates
   *its own* requirements on construction, so a bad flow fails loudly at build time.
 - **Single-task parsing on the worker** — `build()` takes no argument and always reads
@@ -67,8 +68,15 @@ class DagBuilder:                                    # the mother
         return self.make_task(task_id)
 
     def set_dependencies(self, tasks):
-        for up, down in self.get_dependencies():
+        deps = self.get_dependencies()
+        for up, down in deps:
             tasks[up] >> tasks[down]
+        # auto-connect start/end: entry = no internal upstream, exit = no internal downstream
+        has_up = {d for _, d in deps}
+        has_down = {u for u, _ in deps}
+        for tid in self.task_ids:
+            if tid not in has_up:   tasks["start"] >> tasks[tid]
+            if tid not in has_down: tasks[tid] >> tasks["end"]
 
 class DataformBuilder(DagBuilder):                   # the kind
     @property
@@ -82,14 +90,10 @@ class DataformBuilder(DagBuilder):                   # the kind
     def make_task(self, task_id):
         ...  # dispatch to make_compile_task / make_validation_task / make_run_task
 
-    def get_dependencies(self):
-        deps = [("start", "compile")]
+    def get_dependencies(self):              # only edges between its own tasks
         if self.config.enable_validation:
-            deps += [("compile", "validate"), ("validate", "run_dataform")]
-        else:
-            deps.append(("compile", "run_dataform"))
-        deps.append(("run_dataform", "end"))
-        return deps
+            return [("compile", "validate"), ("validate", "run_dataform")]
+        return [("compile", "run_dataform")]
 ```
 
 ## Deploying on Cloud Composer

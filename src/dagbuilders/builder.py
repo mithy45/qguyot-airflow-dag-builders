@@ -6,13 +6,14 @@ the build. ``build()`` takes no argument and reads ``get_parsing_context().task_
 - On the worker, the DAG file is parsed for a **single task**; ``task_id`` is set, so
   only that task is built (a minimalist DAG that keeps parsing cheap).
 - Otherwise the whole DAG is built: the mother creates ``start``/``end`` and all of the
-  kind's tasks, then **applies the dependencies** the subclass declares.
+  kind's tasks, applies the kind's **internal** edges, then **auto-connects start/end**.
 
-A flow-kind subclass provides three things:
+A flow-kind subclass provides three things, and **never mentions start/end**:
 - ``task_ids`` — a property listing its tasks (may depend on the config),
 - ``make_task(task_id)`` — return the single operator for a task id,
-- ``get_dependencies()`` — the edges ``(upstream, downstream)``, including the ones to
-  ``start`` and ``end``. The mother is what actually wires them.
+- ``get_dependencies()`` — the edges ``(upstream, downstream)`` **between its own tasks**.
+  The mother wires those, then links ``start`` to the entry task(s) and the exit task(s)
+  to ``end`` automatically.
 """
 from __future__ import annotations
 
@@ -80,9 +81,20 @@ class DagBuilder:
         return self.make_task(task_id)
 
     def set_dependencies(self, tasks: dict) -> None:
-        """Apply the edges declared by the subclass — this is where start/end get chained."""
-        for upstream, downstream in self.get_dependencies():
+        """Wire the kind's internal edges, then automatically connect ``start`` to the
+        entry task(s) and the exit task(s) to ``end``. Subclasses never mention start/end:
+        the mother injects those edges so no implementation has to repeat them."""
+        deps = self.get_dependencies()
+        for upstream, downstream in deps:
             tasks[upstream] >> tasks[downstream]
+
+        has_upstream = {down for _, down in deps}
+        has_downstream = {up for up, _ in deps}
+        for task_id in self.task_ids:
+            if task_id not in has_upstream:      # no internal upstream -> an entry task
+                tasks["start"] >> tasks[task_id]
+            if task_id not in has_downstream:    # no internal downstream -> an exit task
+                tasks[task_id] >> tasks["end"]
 
     # --- the subclass implements these -------------------------------------
     @property
@@ -94,5 +106,6 @@ class DagBuilder:
         raise NotImplementedError("a flow-kind builder must implement make_task()")
 
     def get_dependencies(self) -> list[tuple[str, str]]:
-        """Return the (upstream, downstream) edges, including those to start and end."""
+        """Return the (upstream, downstream) edges BETWEEN this kind's own tasks.
+        Do NOT mention start/end — the mother connects them automatically."""
         raise NotImplementedError("a flow-kind builder must implement get_dependencies()")

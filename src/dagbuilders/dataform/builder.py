@@ -2,7 +2,8 @@
 
 Tasks and dependencies are **conditional on the config** - enabling validation adds
 a ``validate`` task between ``compile`` and ``run_dataform``, and the edges change
-with it. The mother applies those edges (including the ones to ``start``/``end``).
+with it. This class only declares edges between its own tasks; the mother links
+``start`` and ``end`` automatically.
 
 The Dataform run goes through the managed Dataform API operators (compile, then
 invoke) - directly in the task, with **no Cloud Run job** in the middle. The run
@@ -50,16 +51,10 @@ class DataformBuilder(DagBuilder):
         raise ValueError(f"Unknown task: {task_id}")
 
     def get_dependencies(self) -> list[tuple[str, str]]:
-        dependencies = [("start", "compile")]
+        # Only edges between this kind's own tasks — the mother links start/end.
         if self.config.enable_validation:
-            dependencies.extend([
-                ("compile", "validate"),
-                ("validate", "run_dataform"),
-            ])
-        else:
-            dependencies.append(("compile", "run_dataform"))
-        dependencies.append(("run_dataform", "end"))
-        return dependencies
+            return [("compile", "validate"), ("validate", "run_dataform")]
+        return [("compile", "run_dataform")]
 
     # --- per-task operators ------------------------------------------------
     def make_compile_task(self):
