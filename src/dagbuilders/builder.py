@@ -19,7 +19,7 @@ from __future__ import annotations
 import pendulum
 
 from airflow import DAG
-from airflow.operators.empty import EmptyOperator
+from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import Asset, get_parsing_context
 
 from dagbuilders.config import DagConfig
