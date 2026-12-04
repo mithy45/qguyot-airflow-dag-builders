@@ -8,18 +8,21 @@ The idea in one line: **one config = one flow = one DAG**, generated.
 
 ## The design
 
-- **A mother class, `DagBuilder`** — owns the DAG envelope and the two mandatory
-  bookend tasks (`start` and `end`, plain `EmptyOperator`s) that every flow gets for
-  free, plus data-aware scheduling on input Assets. A new flow kind only adds its own
-  tasks between `start` and `end`.
-- **A kind subclass, `DataformBuilder`** — declares its task ids and implements
-  `make_task(task_id)`, returning **one operator per task**. A new kind is a small,
-  focused class, not a whole DAG. Each kind lives in its own folder.
+- **A mother class, `DagBuilder`** — instantiates the DAG **once** (`self._dag`),
+  owns the two mandatory bookend tasks (`start` and `end`, plain `EmptyOperator`s),
+  and handles data-aware scheduling on input Assets.
+- **A kind subclass, `DataformBuilder`** — implements two things: `make_task(task_id)`
+  (returns **one operator per task**) and `wire(start, end)` (creates its tasks and
+  **sets their dependencies**). Each kind lives in its own folder.
+- **Polymorphism** — `self.make_task(...)` resolves to the subclass's method; the
+  mother only declares the contract. `start`/`end` are created by the mother, never
+  through `make_task`.
 - **A self-validating config dataclass per kind, `DataformConfig`** — validates
   *its own* requirements on construction, so a bad flow fails loudly at build time.
-- **`build()` vs `build(task_id=...)`** — `build()` builds the whole DAG;
-  `build(task_id=...)` builds only that one task. Useful on Cloud Composer, where the
-  DAG file is parsed repeatedly and building a single task keeps parsing cheap.
+- **Single-task parsing on the worker** — `build()` takes no argument and always reads
+  `get_parsing_context().task_id`. On the scheduler it is `None` → the whole DAG is
+  built. On the worker, the file is parsed once per task and `task_id` is set → a
+  **minimalist DAG with only that task** is generated, which keeps parsing cheap.
 - **Flows chain through Airflow Assets.** Input Assets (optional) drive data-aware
   scheduling; the run task emits the output Assets, which automatically triggers any
   downstream flow scheduled on them. No external message bus.
@@ -38,21 +41,27 @@ scheduling: input Assets (data-aware) if declared, else the cron
 
 ```python
 class DagBuilder:
-    def build(self, task_id=None):
-        with self._dag() as dag:
+    def __init__(self, config):
+        self.config = config
+        self._dag = self._init_dag()                 # instantiated once
+
+    def build(self):
+        task_id = get_parsing_context().task_id      # set on the worker
+        with self._dag:
             if task_id is not None:
-                self._make(task_id)                 # one task
+                self._make(task_id)                  # minimalist: one task
             else:
-                ids = ["start", *self.task_ids, "end"]
-                tasks = [self._make(i) for i in ids]
-                for up, down in zip(tasks, tasks[1:]):
-                    up >> down                       # start >> ... >> end
-        return dag
+                start = EmptyOperator(task_id="start")
+                end = EmptyOperator(task_id="end")
+                self.wire(start, end)                # subclass owns dependencies
+        return self._dag
 
 class DataformBuilder(DagBuilder):
-    task_ids = ["compile", "run_dataform"]
     def make_task(self, task_id):
         ...  # returns exactly one operator for each id
+
+    def wire(self, start, end):
+        start >> self.make_task("compile") >> self.make_task("run_dataform") >> end
 ```
 
 ## Where the DAG is generated
@@ -85,7 +94,7 @@ One folder per flow kind keeps them cleanly separated:
 ```
 src/dagbuilders/
 ├── config.py            # DagConfig — the shared base config
-├── builder.py           # DagBuilder — the mother class (start/end, build / build(task_id))
+├── builder.py           # DagBuilder — the mother class (DAG once, start/end, get_parsing_context)
 └── dataform/            # the Dataform kind
     ├── builder.py       # DataformBuilder — one operator per task, Dataform API, no Cloud Run
     └── config.py        # DataformConfig — self-validating dataclass

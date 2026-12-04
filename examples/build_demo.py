@@ -27,16 +27,19 @@ def main(config_path: str) -> int:
         print("\nInstall apache-airflow + apache-airflow-providers-google to build the DAG.")
         return 0
 
-    builder = DataformBuilder(config)
-
-    dag = builder.build()
+    dag = DataformBuilder(config).build()
     print(f"Whole DAG: {dag.dag_id}  tasks={[t.task_id for t in dag.tasks]}")
     for task in dag.tasks:
         for down in task.downstream_task_ids:
             print(f"  {task.task_id} -> {down}")
 
-    single = builder.build(task_id="run_dataform")
-    print(f"\nSingle-task build (task_id='run_dataform'): tasks={[t.task_id for t in single.tasks]}")
+    # Simulate what a Composer worker does: parse for a single task.
+    os.environ["_AIRFLOW_PARSING_CONTEXT_TASK_ID"] = "run_dataform"
+    try:
+        single = DataformBuilder(config).build()
+        print(f"\nWorker parse (one task): tasks={[t.task_id for t in single.tasks]}")
+    finally:
+        del os.environ["_AIRFLOW_PARSING_CONTEXT_TASK_ID"]
     return 0
 
 

@@ -1,6 +1,7 @@
 """The Dataform flow builder.
 
-Whole DAG: ``start >> compile >> run_dataform >> end``.
+Whole DAG: ``start >> compile >> run_dataform >> end`` — the dependencies are
+owned here, in the subclass.
 
 The Dataform run goes through the managed Dataform API operators (compile, then
 invoke) — directly in the task, with **no Cloud Run job** in the middle. The run
@@ -10,6 +11,7 @@ operator.
 """
 from __future__ import annotations
 
+from airflow.operators.empty import EmptyOperator
 from airflow.sdk import Asset
 from airflow.providers.google.cloud.operators.dataform import (
     DataformCreateCompilationResultOperator,
@@ -22,7 +24,6 @@ from .config import DataformConfig
 
 class DataformBuilder(DagBuilder):
     kind = "dataform"
-    task_ids = ["compile", "run_dataform"]
 
     def __init__(self, config: DataformConfig):
         super().__init__(config)
@@ -58,3 +59,8 @@ class DataformBuilder(DagBuilder):
             )
 
         raise ValueError(f"unknown task_id for the Dataform flow: {task_id!r}")
+
+    def wire(self, start: EmptyOperator, end: EmptyOperator) -> None:
+        compile_result = self.make_task("compile")
+        run_dataform = self.make_task("run_dataform")
+        start >> compile_result >> run_dataform >> end
