@@ -1,0 +1,16 @@
+{
+  "name": "customers_daily_ingest",
+  "schedule": "0 5 * * *",
+  "timezone": "Europe/Paris",
+  "tags": ["crm"],
+  "output_assets": ["bq://crm/raw/customers"],
+  "ingestion": {
+    "project": "data-platform-prod",
+    "dataset": "crm_raw",
+    "table": "customers",
+    "source_bucket": "data-platform-landing",
+    "source_objects": ["crm/customers/*.json"],
+    "source_format": "NEWLINE_DELIMITED_JSON",
+    "enable_check": true
+  }
+}

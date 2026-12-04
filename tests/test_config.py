@@ -5,55 +5,61 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from dagbuilders import DataformConfig  # noqa: E402
+from dagbuilders import IngestionConfig  # noqa: E402
 
 
 def raw(**overrides):
     data = {
-        "name": "orders_daily_enrichment",
-        "schedule": "0 6 * * *",
-        "dataform": {
+        "name": "customers_daily_ingest",
+        "schedule": "0 5 * * *",
+        "ingestion": {
             "project": "data-platform-prod",
-            "region": "europe-west1",
-            "repository": "sales-transformations",
-            "tag": "orders_enriched",
+            "dataset": "crm_raw",
+            "table": "customers",
+            "source_bucket": "data-platform-landing",
+            "source_objects": ["crm/customers/*.json"],
         },
     }
     data.update(overrides)
     return data
 
 
-class DataformConfigTest(unittest.TestCase):
-    def test_from_dict_maps_nested_dataform_block(self):
-        cfg = DataformConfig.from_dict(raw(dataform={
-            "project": "p", "region": "europe-west1", "repository": "r",
-            "tag": "t", "vars": {"env": "prod"},
+class IngestionConfigTest(unittest.TestCase):
+    def test_from_dict_maps_nested_ingestion_block(self):
+        cfg = IngestionConfig.from_dict(raw(ingestion={
+            "project": "p", "dataset": "d", "table": "t",
+            "source_bucket": "b", "source_objects": ["x/*.csv"],
+            "source_format": "CSV", "enable_check": True,
         }))
         self.assertEqual(cfg.project, "p")
-        self.assertEqual(cfg.region, "europe-west1")
-        self.assertEqual(cfg.repository, "r")
-        self.assertEqual(cfg.dataform_tag, "t")
-        self.assertEqual(cfg.vars, {"env": "prod"})
+        self.assertEqual(cfg.dataset, "d")
+        self.assertEqual(cfg.table, "t")
+        self.assertEqual(cfg.source_bucket, "b")
+        self.assertEqual(cfg.source_objects, ["x/*.csv"])
+        self.assertEqual(cfg.source_format, "CSV")
+        self.assertTrue(cfg.enable_check)
 
-    def test_missing_project_and_region_are_rejected(self):
-        with self.assertRaisesRegex(ValueError, "project"):
-            DataformConfig.from_dict(raw(dataform={"repository": "r"}))
+    def test_missing_dataset_and_table_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "dataset"):
+            IngestionConfig.from_dict(raw(ingestion={"project": "p", "source_bucket": "b"}))
 
     def test_input_and_output_assets(self):
-        cfg = DataformConfig.from_dict(raw(
-            input_assets=["bq://sales/raw/orders"],
-            output_assets=["bq://sales/mart/orders_enriched"],
+        cfg = IngestionConfig.from_dict(raw(
+            input_assets=["bq://crm/raw/events"],
+            output_assets=["bq://crm/raw/customers"],
         ))
-        self.assertEqual(cfg.input_assets, ["bq://sales/raw/orders"])
-        self.assertEqual(cfg.output_assets, ["bq://sales/mart/orders_enriched"])
+        self.assertEqual(cfg.input_assets, ["bq://crm/raw/events"])
+        self.assertEqual(cfg.output_assets, ["bq://crm/raw/customers"])
 
     def test_missing_name_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "'name'"):
-            DataformConfig.from_dict(raw(name=""))
+            IngestionConfig.from_dict(raw(name=""))
 
-    def test_missing_repository_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "repository"):
-            DataformConfig.from_dict(raw(dataform={}))
+    def test_missing_source_bucket_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "source_bucket"):
+            IngestionConfig.from_dict(raw(ingestion={
+                "project": "p", "dataset": "d", "table": "t",
+            }))
 
 
 if __name__ == "__main__":

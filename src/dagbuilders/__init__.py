@@ -1,7 +1,7 @@
 from dagbuilders.config import DagConfig
-from dagbuilders.dataform.config import DataformConfig
+from dagbuilders.ingestion.config import IngestionConfig
 
-__all__ = ["DagConfig", "DataformConfig", "DagBuilder", "DataformBuilder"]
+__all__ = ["DagConfig", "IngestionConfig", "DagBuilder", "IngestionBuilder"]
 
 
 def __getattr__(name):
@@ -11,8 +11,8 @@ def __getattr__(name):
         from dagbuilders.builder import DagBuilder
 
         return DagBuilder
-    if name == "DataformBuilder":
-        from dagbuilders.dataform.builder import DataformBuilder
+    if name == "IngestionBuilder":
+        from dagbuilders.ingestion.builder import IngestionBuilder
 
-        return DataformBuilder
+        return IngestionBuilder
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

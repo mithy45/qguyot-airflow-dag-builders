@@ -6,10 +6,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from dagbuilders import DataformConfig
+from dagbuilders import IngestionConfig
 
 try:
-    from dagbuilders import DataformBuilder
+    from dagbuilders import IngestionBuilder
     import airflow  # noqa: F401
     HAS_AIRFLOW = True
 except Exception:
@@ -18,52 +18,63 @@ except Exception:
 PARSING_TASK_ENV = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
 
 
-def builder(**dataform_overrides):
-    dataform = {
+def builder(**ingestion_overrides):
+    ingestion = {
         "project": "data-platform-prod",
-        "region": "europe-west1",
-        "repository": "sales-transformations",
-        "tag": "orders_enriched",
+        "dataset": "crm_raw",
+        "table": "customers",
+        "source_bucket": "data-platform-landing",
+        "source_objects": ["crm/customers/*.json"],
+        "source_format": "NEWLINE_DELIMITED_JSON",
     }
-    dataform.update(dataform_overrides)
-    return DataformBuilder(DataformConfig.from_dict({
-        "name": "orders_daily_enrichment",
-        "schedule": "0 6 * * *",
-        "output_assets": ["bq://sales/mart/orders_enriched"],
-        "dataform": dataform,
+    ingestion.update(ingestion_overrides)
+    return IngestionBuilder(IngestionConfig.from_dict({
+        "name": "customers_daily_ingest",
+        "schedule": "0 5 * * *",
+        "output_assets": ["bq://crm/raw/customers"],
+        "ingestion": ingestion,
     }))
 
 
 @unittest.skipUnless(HAS_AIRFLOW, "requires apache-airflow + providers")
-class DataformBuilderTest(unittest.TestCase):
-    def test_whole_dag_without_validation(self):
+class IngestionBuilderTest(unittest.TestCase):
+    def test_whole_dag_without_check(self):
         dag = builder().build()
         self.assertEqual({t.task_id for t in dag.tasks},
-                         {"start", "compile", "run_dataform", "end"})
+                         {"start", "extract", "load", "end"})
         tasks = {t.task_id: t for t in dag.tasks}
-        self.assertIn("compile", tasks["start"].downstream_task_ids)
-        self.assertIn("run_dataform", tasks["compile"].downstream_task_ids)
-        self.assertIn("end", tasks["run_dataform"].downstream_task_ids)
+        self.assertIn("extract", tasks["start"].downstream_task_ids)
+        self.assertIn("load", tasks["extract"].downstream_task_ids)
+        self.assertIn("end", tasks["load"].downstream_task_ids)
 
-    def test_validation_adds_a_task_and_reroutes_dependencies(self):
-        dag = builder(enable_validation=True).build()
+    def test_check_adds_a_task_and_reroutes_dependencies(self):
+        dag = builder(enable_check=True).build()
         tasks = {t.task_id: t for t in dag.tasks}
-        self.assertIn("validate", tasks)
-        self.assertIn("validate", tasks["compile"].downstream_task_ids)
-        self.assertIn("run_dataform", tasks["validate"].downstream_task_ids)
-        # compile no longer points straight at run_dataform
-        self.assertNotIn("run_dataform", tasks["compile"].downstream_task_ids)
+        self.assertIn("check", tasks)
+        self.assertIn("check", tasks["load"].downstream_task_ids)
+        self.assertIn("end", tasks["check"].downstream_task_ids)
+        # load no longer points straight at end
+        self.assertNotIn("end", tasks["load"].downstream_task_ids)
 
     def test_task_ids_property_is_conditional(self):
-        self.assertEqual(builder().task_ids, ["compile", "run_dataform"])
-        self.assertEqual(builder(enable_validation=True).task_ids,
-                         ["compile", "validate", "run_dataform"])
+        self.assertEqual(builder().task_ids, ["extract", "load"])
+        self.assertEqual(builder(enable_check=True).task_ids,
+                         ["extract", "load", "check"])
+
+    def test_output_asset_is_emitted_by_the_terminal_task(self):
+        # no check -> load is terminal and emits the output Asset
+        load = {t.task_id: t for t in builder().build().tasks}["load"]
+        self.assertTrue(any("crm/raw/customers" in a.uri for a in load.outlets))
+        # with check -> check is terminal and emits instead
+        tasks = {t.task_id: t for t in builder(enable_check=True).build().tasks}
+        self.assertTrue(any("crm/raw/customers" in a.uri for a in tasks["check"].outlets))
+        self.assertEqual(list(tasks["load"].outlets), [])
 
     def test_worker_parse_builds_only_the_current_task(self):
-        os.environ[PARSING_TASK_ENV] = "run_dataform"
+        os.environ[PARSING_TASK_ENV] = "load"
         try:
             dag = builder().build()
-            self.assertEqual({t.task_id for t in dag.tasks}, {"run_dataform"})
+            self.assertEqual({t.task_id for t in dag.tasks}, {"load"})
         finally:
             del os.environ[PARSING_TASK_ENV]
 
