@@ -7,12 +7,11 @@ automatically, and the mother's ``end`` task emits the flow's single output Asse
 
 The flow is a plain *extract → load → check*: pull from the source and stage it in
 GCS, load the staged files into BigQuery, then (optionally) assert the result. The
-check query is **not** hard-coded here — it is read from the flow's own ``check.sql``.
+check query is **not** hard-coded here — it comes from the flow's own ``check.sql``,
+read once into the config and used from memory (the builder opens no file).
 One task = one operator.
 """
 from __future__ import annotations
-
-from pathlib import Path
 
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.google.cloud.transfers.gcs_to_bigquery import GCSToBigQueryOperator
@@ -71,7 +70,6 @@ class IngestionBuilder(DagBuilder):
         )
 
     def make_check_task(self):
-        # The query comes from the flow's own check.sql (its existence is validated
-        # by IngestionConfig at construction time).
-        sql = Path(self.config.check_sql_path).read_text()
-        return BigQueryCheckOperator(task_id="check", sql=sql, use_legacy_sql=False)
+        # The SQL was read once into the config (from the flow's check.sql); we use the
+        # in-memory content here — no filesystem access at build time.
+        return BigQueryCheckOperator(task_id="check", sql=self.config.check_sql, use_legacy_sql=False)

@@ -95,8 +95,16 @@ class IngestionBuilderTest(unittest.TestCase):
         self.assertEqual([a.name for a in start.inlets],
                          ["orders_daily_ingest", "events_daily_ingest"])
 
-    def test_check_task_reads_its_sql_from_the_flow_file(self):
+    def test_check_task_uses_the_sql_held_in_the_config(self):
         dag = self.builder(enable_check=True).build()
+        check = {t.task_id: t for t in dag.tasks}["check"]
+        self.assertEqual(check.sql, CHECK_SQL)
+
+    def test_check_task_builds_from_memory_even_if_the_file_is_gone(self):
+        # The SQL is read once at config construction; build() opens no file.
+        b = self.builder(enable_check=True)
+        Path(self.base, "check.sql").unlink()
+        dag = b.build()
         check = {t.task_id: t for t in dag.tasks}["check"]
         self.assertEqual(check.sql, CHECK_SQL)
 

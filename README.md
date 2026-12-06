@@ -30,16 +30,18 @@ The idea in one line: **one config = one flow = one DAG**, generated.
 - **Polymorphism** — `self.make_task(...)` resolves to the subclass's method; the
   mother only declares the contract.
 - **A self-validating config dataclass per kind, `IngestionConfig`** — validates
-  *its own* requirements on construction (including that the flow's `check.sql` exists
-  when the quality check is enabled), so a bad flow fails loudly at build time.
+  *its own* requirements on construction, so a bad flow fails loudly. When the quality
+  check is enabled it **reads the flow's `check.sql` once, here, and keeps the content**;
+  the builder then opens no file, so building the DAG (including the single-task parse on
+  a worker) depends on nothing on disk.
 - **Single-task parsing on the worker** — `build()` takes no argument and always reads
   `get_parsing_context().task_id`. On the scheduler it is `None` → the whole DAG is
   built. On the worker, the file is parsed once per task and `task_id` is set → a
   **minimalist DAG with only that task** is generated, which keeps parsing cheap.
 - **The ingestion kind does a plain *extract → load → check*** — one operator each:
   stage to GCS, load into BigQuery (`GCSToBigQueryOperator`), then optionally assert the
-  result (`BigQueryCheckOperator`). The check query is **not** hard-coded: it is read
-  from the flow's own `check.sql`.
+  result (`BigQueryCheckOperator`). The check query is **not** hard-coded: it comes from
+  the flow's own `check.sql`, read once into the config and used from memory.
 
 ```
 [input Assets] ⇢ start → extract → load → [check] → end ⇢ one output Asset (= config name)
@@ -138,8 +140,9 @@ On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer
   no DAG**. A one-line comment (`# Airflow DAG`) is enough.
 
 > Verified on a real Airflow 3 (Composer 3) environment — the whole-DAG build, the
-> single output Asset on `end`, the conditional `check` reading `check.sql`, and the
-> single-task worker parse.
+> single output Asset on `end`, optional input Assets as inlets on `start`, the
+> conditional `check` running from the in-memory `check.sql` (it still builds after the
+> file is deleted), and the single-task worker parse.
 
 ## Run it
 

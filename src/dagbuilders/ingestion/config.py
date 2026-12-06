@@ -16,8 +16,10 @@ class IngestionConfig(DagConfig):
     source_objects: list[str] = field(default_factory=list)
     source_format: str = "CSV"
     enable_check: bool = False
-    # Absolute path to the flow's check.sql (resolved from the flow directory).
-    check_sql_path: str | None = None
+    # The check query's **content**, read once (from the flow's check.sql) and held in
+    # memory. The builder never touches the filesystem, so building the DAG — including
+    # the single-task parse on a worker — depends on no external file.
+    check_sql: str | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -26,24 +28,34 @@ class IngestionConfig(DagConfig):
             raise ValueError(
                 "config error: " + ", ".join(f"'{k}'" for k in missing) + " required for an ingestion flow"
             )
-        if self.enable_check:
-            # The check query lives in the flow's own check.sql, which must exist.
-            if not self.check_sql_path:
-                raise ValueError(
-                    "config error: enable_check is set but no flow directory was given to locate check.sql"
-                )
-            if not Path(self.check_sql_path).is_file():
-                raise ValueError(f"config error: check.sql not found at '{self.check_sql_path}'")
+        if self.enable_check and not self.check_sql:
+            raise ValueError(
+                "config error: enable_check is set but check.sql content is missing "
+                "(build the config with from_dict(..., base_dir=<flow dir>))"
+            )
 
     @classmethod
     def from_dict(cls, data: dict, base_dir=None) -> "IngestionConfig":
         """Build (and validate) an IngestionConfig from a raw config dict.
 
-        ``base_dir`` is the flow directory (where ``flow.json`` lives); the quality
-        check reads its SQL from ``<base_dir>/check.sql``.
+        ``base_dir`` is the flow directory (where ``flow.json`` lives). When the quality
+        check is enabled, the SQL is read **once, here** from ``<base_dir>/check.sql`` and
+        its content is stored on the config; nothing reads the file again afterwards.
         """
         ingestion = data.get("ingestion", {}) or {}
-        check_sql_path = str(Path(base_dir) / "check.sql") if base_dir is not None else None
+        enable_check = bool(ingestion.get("enable_check", False))
+
+        check_sql = None
+        if enable_check:
+            if base_dir is None:
+                raise ValueError(
+                    "config error: enable_check is set but no flow directory was given to read check.sql"
+                )
+            sql_file = Path(base_dir) / "check.sql"
+            if not sql_file.is_file():
+                raise ValueError(f"config error: check.sql not found at '{sql_file}'")
+            check_sql = sql_file.read_text()
+
         return cls(
             name=data.get("name", ""),
             schedule=data.get("schedule"),
@@ -56,6 +68,6 @@ class IngestionConfig(DagConfig):
             source_bucket=ingestion.get("source_bucket", ""),
             source_objects=list(ingestion.get("source_objects", [])),
             source_format=ingestion.get("source_format", "CSV"),
-            enable_check=bool(ingestion.get("enable_check", False)),
-            check_sql_path=check_sql_path,
+            enable_check=enable_check,
+            check_sql=check_sql,
         )

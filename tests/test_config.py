@@ -33,10 +33,12 @@ def raw(**overrides):
 
 
 class IngestionConfigTest(unittest.TestCase):
+    CHECK_SQL = "SELECT COUNT(*) > 0 FROM `p.d.t`"
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = self._tmp.name
-        Path(self.base, "check.sql").write_text("SELECT COUNT(*) > 0 FROM `p.d.t`")
+        Path(self.base, "check.sql").write_text(self.CHECK_SQL)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -68,10 +70,17 @@ class IngestionConfigTest(unittest.TestCase):
                 "project": "p", "dataset": "d", "table": "t",
             }))
 
-    def test_enable_check_resolves_check_sql_from_the_flow_dir(self):
+    def test_enable_check_reads_the_sql_content_once_into_memory(self):
         cfg = IngestionConfig.from_dict(raw(ingestion=ingestion_block(enable_check=True)), base_dir=self.base)
         self.assertTrue(cfg.enable_check)
-        self.assertEqual(cfg.check_sql_path, str(Path(self.base, "check.sql")))
+        # The content is stored on the config — no path is kept.
+        self.assertEqual(cfg.check_sql, self.CHECK_SQL)
+        self.assertFalse(hasattr(cfg, "check_sql_path"))
+
+    def test_sql_content_survives_the_file_disappearing(self):
+        cfg = IngestionConfig.from_dict(raw(ingestion=ingestion_block(enable_check=True)), base_dir=self.base)
+        Path(self.base, "check.sql").unlink()  # the file is gone at "build time"
+        self.assertEqual(cfg.check_sql, self.CHECK_SQL)  # still available from memory
 
     def test_enable_check_without_a_flow_dir_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "check.sql"):
@@ -81,6 +90,11 @@ class IngestionConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as empty:
             with self.assertRaisesRegex(ValueError, "check.sql"):
                 IngestionConfig.from_dict(raw(ingestion=ingestion_block(enable_check=True)), base_dir=empty)
+
+    def test_direct_construction_with_enable_check_but_no_sql_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "check.sql"):
+            IngestionConfig(name="f", project="p", dataset="d", table="t",
+                            source_bucket="b", enable_check=True)
 
 
 if __name__ == "__main__":
