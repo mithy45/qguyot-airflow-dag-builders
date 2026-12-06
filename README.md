@@ -9,8 +9,13 @@ The idea in one line: **one config = one flow = one DAG**, generated.
 ## The design
 
 - **A mother class, `DagBuilder`** — instantiates the DAG **once** (`self._dag`),
-  owns the two mandatory bookend tasks (`start` and `end`, plain `EmptyOperator`s),
-  and handles data-aware scheduling on input Assets.
+  owns the two mandatory bookend tasks (`start` and `end`), and handles data-aware
+  scheduling on input Assets.
+- **Exactly one output Asset per DAG, never configured.** Every flow produces a single
+  output Asset, **named after the config's `name`**, emitted by the mother's `end` task.
+  It is never in the config and never left to a kind — the mother guarantees it. (An
+  `EmptyOperator` carrying `outlets` is *not* fast-tracked by the scheduler, so `end`
+  really runs and emits the Asset once everything upstream has succeeded.)
 - **A kind subclass, `IngestionBuilder`** — provides three things: a `task_ids` property
   (its tasks, **possibly conditional on the config**), `make_task(task_id)` (returns
   **one operator per task**), and `get_dependencies()` (the edges **between its own
@@ -21,24 +26,22 @@ The idea in one line: **one config = one flow = one DAG**, generated.
 - **Polymorphism** — `self.make_task(...)` resolves to the subclass's method; the
   mother only declares the contract.
 - **A self-validating config dataclass per kind, `IngestionConfig`** — validates
-  *its own* requirements on construction, so a bad flow fails loudly at build time.
+  *its own* requirements on construction (including that the flow's `check.sql` exists
+  when the quality check is enabled), so a bad flow fails loudly at build time.
 - **Single-task parsing on the worker** — `build()` takes no argument and always reads
   `get_parsing_context().task_id`. On the scheduler it is `None` → the whole DAG is
   built. On the worker, the file is parsed once per task and `task_id` is set → a
   **minimalist DAG with only that task** is generated, which keeps parsing cheap.
-- **Flows chain through Airflow Assets.** Input Assets (optional) drive data-aware
-  scheduling; the terminal task emits the output Assets, which automatically triggers any
-  downstream flow scheduled on them. No external message bus.
-- **One operator per task.** The example ingestion kind does a plain *extract → load →
-  check*: stage to GCS, load into BigQuery (`GCSToBigQueryOperator`), then optionally
-  assert the result (`BigQueryCheckOperator`). The **terminal task** emits the output
-  Assets — so with a check enabled, downstream fires only once the data is validated.
+- **The ingestion kind does a plain *extract → load → check*** — one operator each:
+  stage to GCS, load into BigQuery (`GCSToBigQueryOperator`), then optionally assert the
+  result (`BigQueryCheckOperator`). The check query is **not** hard-coded: it is read
+  from the flow's own `check.sql`.
 
 ```
 start → extract → load → [check] → end
-                           └ the terminal task emits the output Assets on success
+                                     └ emits the flow's one output Asset (name = config name)
 
-[check] appears only when enable_check is set
+[check] appears only when enable_check is set (and reads the flow's check.sql)
 scheduling: input Assets (data-aware) if declared, else the cron
 ```
 
@@ -46,6 +49,10 @@ scheduling: input Assets (data-aware) if declared, else the cron
 
 ```python
 class DagBuilder:                                    # the mother
+    @property
+    def output_asset(self):
+        return Asset(name=self.config.name)          # one per DAG, from the config name
+
     def build(self):
         task_id = get_parsing_context().task_id      # set on the worker
         with self._dag:
@@ -61,11 +68,11 @@ class DagBuilder:                                    # the mother
         return self._dag
 
     def _build_task(self, task_id):
-        # start/end are the mother's — EmptyOperator here, but nothing forces that.
         if task_id == "start":
             return EmptyOperator(task_id="start")
         if task_id == "end":
-            return EmptyOperator(task_id="end")
+            # outlets keep the scheduler from fast-tracking it, so end runs and emits.
+            return EmptyOperator(task_id="end", outlets=[self.output_asset])
         return self.make_task(task_id)
 
     def set_dependencies(self, tasks):
@@ -102,7 +109,7 @@ Two folders, one rule each:
 
 - the **library** (`dagbuilders/`) goes to the environment's **`plugins/`** folder —
   Composer puts `plugins/` on the Python path, so `from dagbuilders import ...` works;
-- each **flow's DAG file** (plus its config) goes to **`dags/`**.
+- each **flow's DAG file** (plus its `flow.json` and its `check.sql`) goes to **`dags/`**.
 
 | | Library | DAG files |
 |---|---|---|
@@ -123,7 +130,8 @@ On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer
   no DAG**. A one-line comment (`# Airflow DAG`) is enough.
 
 > Verified on a real Airflow 3 (Composer 3) environment — the whole-DAG build, the
-> conditional `check` task, and the single-task worker parse.
+> single output Asset on `end`, the conditional `check` reading `check.sql`, and the
+> single-task worker parse.
 
 ## Run it
 
@@ -147,12 +155,12 @@ One folder per flow kind keeps them cleanly separated:
 
 ```
 src/dagbuilders/
-├── config.py            # DagConfig — the shared base config
-├── builder.py           # DagBuilder — the mother class (DAG once, start/end, get_parsing_context)
+├── config.py            # DagConfig — the shared base config (no output Asset here)
+├── builder.py           # DagBuilder — the mother (DAG once, start/end, the output Asset on end)
 └── ingestion/           # the ingestion kind
     ├── builder.py       # IngestionBuilder — one operator per task (extract → load → check)
-    └── config.py        # IngestionConfig — self-validating dataclass
-examples/                # a config + a runnable build demo
+    └── config.py        # IngestionConfig — self-validating dataclass, requires check.sql
+examples/                # a flow.json + its check.sql + a runnable build demo
 tests/                   # pure-python config tests + Airflow builder tests (auto-skipped)
 ```
 

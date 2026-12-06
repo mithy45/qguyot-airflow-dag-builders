@@ -18,7 +18,10 @@ def main(config_path: str) -> int:
     with open(config_path) as f:
         raw = json.load(f)
 
-    config = IngestionConfig.from_dict(raw)  # validates on construction
+    # The flow directory holds flow.json *and* check.sql; pass it so the config can
+    # locate (and validate the existence of) the check query.
+    base_dir = os.path.dirname(os.path.abspath(config_path))
+    config = IngestionConfig.from_dict(raw, base_dir=base_dir)  # validates on construction
 
     try:
         from dagbuilders import IngestionBuilder
@@ -27,11 +30,13 @@ def main(config_path: str) -> int:
         print("\nInstall apache-airflow + apache-airflow-providers-google to build the DAG.")
         return 0
 
-    dag = IngestionBuilder(config).build()
+    builder = IngestionBuilder(config)
+    dag = builder.build()
     print(f"Whole DAG: {dag.dag_id}  tasks={[t.task_id for t in dag.tasks]}")
     for task in dag.tasks:
         for down in task.downstream_task_ids:
             print(f"  {task.task_id} -> {down}")
+    print(f"Output Asset (emitted by 'end'): {builder.output_asset.name}")
 
     # Simulate what a Composer worker does: parse for a single task.
     os.environ["_AIRFLOW_PARSING_CONTEXT_TASK_ID"] = "load"

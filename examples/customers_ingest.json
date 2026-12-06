@@ -3,7 +3,6 @@
   "schedule": "0 5 * * *",
   "timezone": "Europe/Paris",
   "tags": ["crm"],
-  "output_assets": ["bq://crm/raw/customers"],
   "ingestion": {
     "project": "data-platform-prod",
     "dataset": "crm_raw",
