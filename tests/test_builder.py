@@ -31,7 +31,7 @@ class IngestionBuilderTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def builder(self, **ingestion_overrides):
+    def builder(self, input_assets=None, **ingestion_overrides):
         ingestion = {
             "project": "data-platform-prod",
             "dataset": "crm_raw",
@@ -44,6 +44,7 @@ class IngestionBuilderTest(unittest.TestCase):
         return IngestionBuilder(IngestionConfig.from_dict({
             "name": "customers_daily_ingest",
             "schedule": "0 5 * * *",
+            "input_assets": input_assets or [],
             "ingestion": ingestion,
         }, base_dir=self.base))
 
@@ -79,6 +80,20 @@ class IngestionBuilderTest(unittest.TestCase):
         # no other task emits an Asset — the output is produced exactly once, at the end
         others = [t for t in dag.tasks if t.task_id != "end"]
         self.assertTrue(all(not t.outlets for t in others))
+
+    def test_start_has_no_inlets_when_no_input_assets(self):
+        b = self.builder()
+        self.assertEqual(b.input_assets, [])
+        start = {t.task_id: t for t in b.build().tasks}["start"]
+        self.assertEqual(list(start.inlets), [])
+
+    def test_input_assets_land_on_start_as_inlets(self):
+        b = self.builder(input_assets=["orders_daily_ingest", "events_daily_ingest"])
+        self.assertEqual([a.name for a in b.input_assets],
+                         ["orders_daily_ingest", "events_daily_ingest"])
+        start = {t.task_id: t for t in b.build().tasks}["start"]
+        self.assertEqual([a.name for a in start.inlets],
+                         ["orders_daily_ingest", "events_daily_ingest"])
 
     def test_check_task_reads_its_sql_from_the_flow_file(self):
         dag = self.builder(enable_check=True).build()

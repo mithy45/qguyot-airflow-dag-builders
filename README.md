@@ -16,6 +16,10 @@ The idea in one line: **one config = one flow = one DAG**, generated.
   It is never in the config and never left to a kind — the mother guarantees it. (An
   `EmptyOperator` carrying `outlets` is *not* fast-tracked by the scheduler, so `end`
   really runs and emits the Asset once everything upstream has succeeded.)
+- **Optional input Assets on `start`.** A flow's only configurable Assets are its
+  `input_assets` — the upstream outputs it consumes. The mother puts them as `inlets` on
+  the `start` task and uses them for data-aware scheduling (the flow runs when they
+  refresh). Declare none and `start` simply has no inlets (it schedules on the cron).
 - **A kind subclass, `IngestionBuilder`** — provides three things: a `task_ids` property
   (its tasks, **possibly conditional on the config**), `make_task(task_id)` (returns
   **one operator per task**), and `get_dependencies()` (the edges **between its own
@@ -38,8 +42,8 @@ The idea in one line: **one config = one flow = one DAG**, generated.
   from the flow's own `check.sql`.
 
 ```
-start → extract → load → [check] → end
-                                     └ emits the flow's one output Asset (name = config name)
+[input Assets] ⇢ start → extract → load → [check] → end ⇢ one output Asset (= config name)
+                 └ inlets (optional)                       └ outlet on end
 
 [check] appears only when enable_check is set (and reads the flow's check.sql)
 scheduling: input Assets (data-aware) if declared, else the cron
@@ -52,6 +56,10 @@ class DagBuilder:                                    # the mother
     @property
     def output_asset(self):
         return Asset(name=self.config.name)          # one per DAG, from the config name
+
+    @property
+    def input_assets(self):
+        return [Asset(name=a) for a in self.config.input_assets]  # optional, for start
 
     def build(self):
         task_id = get_parsing_context().task_id      # set on the worker
@@ -69,7 +77,7 @@ class DagBuilder:                                    # the mother
 
     def _build_task(self, task_id):
         if task_id == "start":
-            return EmptyOperator(task_id="start")
+            return EmptyOperator(task_id="start", inlets=self.input_assets)  # optional
         if task_id == "end":
             # outlets keep the scheduler from fast-tracking it, so end runs and emits.
             return EmptyOperator(task_id="end", outlets=[self.output_asset])

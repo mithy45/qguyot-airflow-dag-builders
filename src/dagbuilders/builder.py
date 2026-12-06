@@ -13,6 +13,10 @@ emitted by the ``end`` task. It is never configured and never left to a kind —
 guarantees it. (An ``EmptyOperator`` carrying ``outlets`` is not fast-tracked by the
 scheduler, so ``end`` really runs and emits the Asset once everything upstream succeeds.)
 
+Symmetrically, the ``start`` task carries the flow's **optional input Assets** as
+``inlets``. They are the only Assets a flow configures; when none are declared, ``start``
+simply has no inlets.
+
 A flow-kind subclass provides three things, and **never mentions start/end**:
 - ``task_ids`` — a property listing its tasks (may depend on the config),
 - ``make_task(task_id)`` — return the single operator for a task id,
@@ -44,10 +48,16 @@ class DagBuilder:
         Not configurable: one flow produces one Asset, identified by the flow's name."""
         return Asset(name=self.config.name)
 
+    @property
+    def input_assets(self) -> list[Asset]:
+        """The (optional) input Assets the flow consumes — other flows' outputs, by name.
+        Empty when the flow has no upstream dependency."""
+        return [Asset(name=a) for a in self.config.input_assets]
+
     def _schedule(self):
         """Input Assets drive data-aware scheduling; otherwise fall back to the cron."""
-        if self.config.input_assets:
-            return [Asset(uri) for uri in self.config.input_assets]
+        if self.input_assets:
+            return self.input_assets
         return self.config.schedule
 
     def _init_dag(self) -> DAG:
@@ -86,11 +96,12 @@ class DagBuilder:
         EmptyOperators here, but nothing forces that — each is an explicit choice, so a
         kind could just as well give start/end a real operator.
 
-        ``end`` carries the flow's single output Asset as an ``outlet``: having an outlet
-        keeps the scheduler from fast-tracking the empty task, so it runs and emits the
-        Asset — which triggers any data-aware downstream flow."""
+        ``start`` carries the flow's (optional) input Assets as ``inlets``, and ``end``
+        carries its single output Asset as an ``outlet``. The outlet on ``end`` also keeps
+        the scheduler from fast-tracking the empty task, so it runs and emits the Asset —
+        which triggers any data-aware downstream flow."""
         if task_id == "start":
-            return EmptyOperator(task_id="start")
+            return EmptyOperator(task_id="start", inlets=self.input_assets)
         if task_id == "end":
             return EmptyOperator(task_id="end", outlets=[self.output_asset])
         return self.make_task(task_id)
