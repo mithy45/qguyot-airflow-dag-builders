@@ -43,7 +43,6 @@ class IngestionConfig(DagConfig):
         its content is stored on the config; nothing reads the file again afterwards.
         """
         ingestion = data.get("ingestion", {}) or {}
-        resources = data.get("resources", {}) or {}
         enable_check = bool(ingestion.get("enable_check", False))
 
         check_sql = None
@@ -58,17 +57,7 @@ class IngestionConfig(DagConfig):
             check_sql = sql_file.read_text()
 
         return cls(
-            name=data.get("name", ""),
-            schedule=data.get("schedule"),
-            timezone=data.get("timezone", "UTC"),
-            tags=list(data.get("tags", [])),
-            input_assets=list(data.get("input_assets", [])),
-            pool=resources.get("pool"),
-            priority_weight=resources.get("priority_weight"),
-            weight_rule=resources.get("weight_rule"),
-            queue=resources.get("queue"),
-            max_active_tasks=resources.get("max_active_tasks"),
-            max_active_runs=resources.get("max_active_runs"),
+            **cls._base_fields(data),          # common fields + the resources block (base class)
             project=ingestion.get("project", ""),
             dataset=ingestion.get("dataset", ""),
             table=ingestion.get("table", ""),

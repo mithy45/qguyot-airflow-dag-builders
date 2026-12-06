@@ -35,3 +35,24 @@ class DagConfig:
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("config error: 'name' is required")
+
+    @staticmethod
+    def _base_fields(data: dict) -> dict:
+        """Extract the fields common to every flow kind from a raw config dict — the
+        scheduling/identity fields and the optional ``resources`` block. Each kind's
+        ``from_dict`` reuses this so the resource/common parsing lives in one place.
+        """
+        resources = data.get("resources", {}) or {}
+        return dict(
+            name=data.get("name", ""),
+            schedule=data.get("schedule"),
+            timezone=data.get("timezone", "UTC"),
+            tags=list(data.get("tags", [])),
+            input_assets=list(data.get("input_assets", [])),
+            pool=resources.get("pool"),
+            priority_weight=resources.get("priority_weight"),
+            weight_rule=resources.get("weight_rule"),
+            queue=resources.get("queue"),
+            max_active_tasks=resources.get("max_active_tasks"),
+            max_active_runs=resources.get("max_active_runs"),
+        )
