@@ -82,6 +82,24 @@ class IngestionConfigTest(unittest.TestCase):
         Path(self.base, "check.sql").unlink()  # the file is gone at "build time"
         self.assertEqual(cfg.check_sql, self.CHECK_SQL)  # still available from memory
 
+    def test_resources_block_is_mapped(self):
+        cfg = IngestionConfig.from_dict(raw(resources={
+            "pool": "heavy_pool", "priority_weight": 10, "weight_rule": "absolute",
+            "queue": "heavy", "max_active_tasks": 8, "max_active_runs": 1,
+        }))
+        self.assertEqual(cfg.pool, "heavy_pool")
+        self.assertEqual(cfg.priority_weight, 10)
+        self.assertEqual(cfg.weight_rule, "absolute")
+        self.assertEqual(cfg.queue, "heavy")
+        self.assertEqual(cfg.max_active_tasks, 8)
+        self.assertEqual(cfg.max_active_runs, 1)
+
+    def test_resources_default_to_none_when_absent(self):
+        cfg = IngestionConfig.from_dict(raw())
+        self.assertIsNone(cfg.pool)
+        self.assertIsNone(cfg.priority_weight)
+        self.assertIsNone(cfg.max_active_runs)
+
     def test_enable_check_without_a_flow_dir_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "check.sql"):
             IngestionConfig.from_dict(raw(ingestion=ingestion_block(enable_check=True)))

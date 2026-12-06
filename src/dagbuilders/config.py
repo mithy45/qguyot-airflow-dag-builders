@@ -20,6 +20,18 @@ class DagConfig:
     # Optional input Assets: when set, the flow is data-aware scheduled on them.
     input_assets: list[str] = field(default_factory=list)
 
+    # --- resource management ------------------------------------------------
+    # Each flow may declare these; left unset, they fall back to Airflow's defaults
+    # (default_pool, priority_weight=1, weight_rule="downstream", the default queue,
+    # and the environment-level max_active_* limits). The mother applies the per-task
+    # ones to *every* task via the DAG's default_args.
+    pool: str | None = None
+    priority_weight: int | None = None
+    weight_rule: str | None = None       # "downstream" (default) | "upstream" | "absolute"
+    queue: str | None = None
+    max_active_tasks: int | None = None  # DAG-level: concurrent tasks for this DAG
+    max_active_runs: int | None = None   # DAG-level: concurrent runs of this DAG
+
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("config error: 'name' is required")

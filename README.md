@@ -20,6 +20,20 @@ The idea in one line: **one config = one flow = one DAG**, generated.
   `input_assets` — the upstream outputs it consumes. The mother puts them as `inlets` on
   the `start` task and uses them for data-aware scheduling (the flow runs when they
   refresh). Declare none and `start` simply has no inlets (it schedules on the cron).
+- **Resource management, declared once per flow.** A flow may set `pool`,
+  `priority_weight`, `weight_rule` and `queue` (applied to **every** task through the
+  DAG's `default_args`) plus DAG-level `max_active_tasks` / `max_active_runs`. Whatever
+  is left unset keeps Airflow's default — so a greedy flow can be boxed into a small pool
+  with no per-task boilerplate:
+
+  ```json
+  "resources": {
+    "pool": "heavy_pool",
+    "priority_weight": 10,
+    "weight_rule": "absolute",
+    "max_active_runs": 1
+  }
+  ```
 - **A kind subclass, `IngestionBuilder`** — provides three things: a `task_ids` property
   (its tasks, **possibly conditional on the config**), `make_task(task_id)` (returns
   **one operator per task**), and `get_dependencies()` (the edges **between its own

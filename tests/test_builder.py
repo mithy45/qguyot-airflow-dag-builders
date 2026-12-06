@@ -31,7 +31,7 @@ class IngestionBuilderTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def builder(self, input_assets=None, **ingestion_overrides):
+    def builder(self, input_assets=None, resources=None, **ingestion_overrides):
         ingestion = {
             "project": "data-platform-prod",
             "dataset": "crm_raw",
@@ -45,6 +45,7 @@ class IngestionBuilderTest(unittest.TestCase):
             "name": "customers_daily_ingest",
             "schedule": "0 5 * * *",
             "input_assets": input_assets or [],
+            "resources": resources or {},
             "ingestion": ingestion,
         }, base_dir=self.base))
 
@@ -128,6 +129,26 @@ class IngestionBuilderTest(unittest.TestCase):
             self.assertEqual([a.name for a in end.outlets], ["customers_daily_ingest"])
         finally:
             del os.environ[PARSING_TASK_ENV]
+
+    def test_resources_unset_keep_airflow_defaults(self):
+        dag = self.builder().build()
+        load = {t.task_id: t for t in dag.tasks}["load"]
+        self.assertEqual(load.pool, "default_pool")   # no override
+        self.assertEqual(dag.default_args, {})
+
+    def test_declared_resources_apply_to_every_task_and_the_dag(self):
+        dag = self.builder(enable_check=True, resources={
+            "pool": "heavy_pool", "priority_weight": 10, "weight_rule": "absolute",
+            "queue": "heavy", "max_active_tasks": 8, "max_active_runs": 1,
+        }).build()
+        self.assertEqual(dag.max_active_tasks, 8)
+        self.assertEqual(dag.max_active_runs, 1)
+        for tid in ("start", "extract", "load", "check", "end"):
+            op = dag.get_task(tid)
+            self.assertEqual(op.pool, "heavy_pool")
+            self.assertEqual(op.priority_weight, 10)
+            self.assertEqual(op.queue, "heavy")
+            self.assertIn("Absolute", type(op.weight_rule).__name__)
 
     def test_dag_is_instantiated_once(self):
         b = self.builder()

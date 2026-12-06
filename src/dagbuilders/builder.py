@@ -17,6 +17,12 @@ Symmetrically, the ``start`` task carries the flow's **optional input Assets** a
 ``inlets``. They are the only Assets a flow configures; when none are declared, ``start``
 simply has no inlets.
 
+The mother also owns **resource management**: a flow may declare a ``pool``,
+``priority_weight``, ``weight_rule`` and ``queue`` (applied to every task via the DAG's
+``default_args``) plus DAG-level ``max_active_tasks`` / ``max_active_runs``. Whatever the
+flow leaves unset keeps Airflow's default — so one greedy flow can be boxed into a small
+pool without any per-task boilerplate.
+
 A flow-kind subclass provides three things, and **never mentions start/end**:
 - ``task_ids`` — a property listing its tasks (may depend on the config),
 - ``make_task(task_id)`` — return the single operator for a task id,
@@ -60,14 +66,38 @@ class DagBuilder:
             return self.input_assets
         return self.config.schedule
 
+    def _default_args(self) -> dict:
+        """Per-task resource policy for the whole DAG. Applied to *every* task through the
+        DAG's ``default_args``, so a flow declares its pool/priority/queue once and the
+        mother propagates it. Anything the config leaves unset keeps Airflow's default."""
+        cfg = self.config
+        args = {}
+        if cfg.pool is not None:
+            args["pool"] = cfg.pool
+        if cfg.priority_weight is not None:
+            args["priority_weight"] = cfg.priority_weight
+        if cfg.weight_rule is not None:
+            args["weight_rule"] = cfg.weight_rule
+        if cfg.queue is not None:
+            args["queue"] = cfg.queue
+        return args
+
     def _init_dag(self) -> DAG:
-        return DAG(
-            dag_id=self.config.name,
+        cfg = self.config
+        kwargs = dict(
+            dag_id=cfg.name,
             schedule=self._schedule(),
-            start_date=pendulum.datetime(2024, 1, 1, tz=self.config.timezone),
+            start_date=pendulum.datetime(2024, 1, 1, tz=cfg.timezone),
             catchup=False,
-            tags=[self.kind, *self.config.tags],
+            tags=[self.kind, *cfg.tags],
+            default_args=self._default_args(),
         )
+        # DAG-level limits: only override Airflow's defaults when the flow sets them.
+        if cfg.max_active_tasks is not None:
+            kwargs["max_active_tasks"] = cfg.max_active_tasks
+        if cfg.max_active_runs is not None:
+            kwargs["max_active_runs"] = cfg.max_active_runs
+        return DAG(**kwargs)
 
     def build(self) -> DAG:
         parsing_context = get_parsing_context()
