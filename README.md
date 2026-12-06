@@ -168,11 +168,13 @@ The config layer is pure Python (standard library only):
 python3 -m unittest discover -s tests
 ```
 
-Building the DAG needs Airflow:
+Building a DAG needs Airflow. For a complete, runnable flow — a `flow.json`, a `check.sql`
+and a four-line DAG file in a per-flow folder — see the consumer repo
+**[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**;
+put this library on the `PYTHONPATH` (or in Composer's `plugins/`) and its DAG resolves.
 
 ```bash
 pip install "apache-airflow==3.*" apache-airflow-providers-google
-python3 examples/build_demo.py examples/customers_daily_ingest/flow.json
 ```
 
 ## Layout
@@ -186,7 +188,6 @@ src/dagbuilders/
 └── ingestion/           # the ingestion kind
     ├── builder.py       # IngestionBuilder — one operator per task (extract → load → check)
     └── config.py        # IngestionConfig — self-validating dataclass, requires check.sql
-examples/                # a per-flow folder (flow.json + check.sql) + a runnable build demo
 tests/                   # pure-python config tests + Airflow builder tests (auto-skipped)
 ```
 
