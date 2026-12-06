@@ -3,7 +3,7 @@
 
 Requires apache-airflow (3.x) + apache-airflow-providers-google.
 
-    python3 examples/build_demo.py examples/customers_ingest.json
+    python3 examples/build_demo.py examples/customers_daily_ingest/flow.json
 """
 import json
 import os
@@ -18,8 +18,8 @@ def main(config_path: str) -> int:
     with open(config_path) as f:
         raw = json.load(f)
 
-    # The flow directory holds flow.json *and* check.sql; pass it so the config can
-    # locate (and validate the existence of) the check query.
+    # Each flow is a folder holding flow.json *and* check.sql; pass it so the config can
+    # read (once) and validate the check query from that folder.
     base_dir = os.path.dirname(os.path.abspath(config_path))
     config = IngestionConfig.from_dict(raw, base_dir=base_dir)  # validates on construction
 
@@ -49,5 +49,5 @@ def main(config_path: str) -> int:
 
 
 if __name__ == "__main__":
-    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "customers_ingest.json")
+    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "customers_daily_ingest", "flow.json")
     raise SystemExit(main(path))

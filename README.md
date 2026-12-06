@@ -31,9 +31,9 @@ The idea in one line: **one config = one flow = one DAG**, generated.
   mother only declares the contract.
 - **A self-validating config dataclass per kind, `IngestionConfig`** — validates
   *its own* requirements on construction, so a bad flow fails loudly. When the quality
-  check is enabled it **reads the flow's `check.sql` once, here, and keeps the content**;
-  the builder then opens no file, so building the DAG (including the single-task parse on
-  a worker) depends on nothing on disk.
+  check is enabled it **reads the flow's `check.sql` once, here, and keeps the content in
+  memory** — so the builder itself opens no file, and task construction (including the
+  single-task parse on a worker) does no repeated I/O.
 - **Single-task parsing on the worker** — `build()` takes no argument and always reads
   `get_parsing_context().task_id`. On the scheduler it is `None` → the whole DAG is
   built. On the worker, the file is parsed once per task and `task_id` is set → a
@@ -119,12 +119,13 @@ Two folders, one rule each:
 
 - the **library** (`dagbuilders/`) goes to the environment's **`plugins/`** folder —
   Composer puts `plugins/` on the Python path, so `from dagbuilders import ...` works;
-- each **flow's DAG file** (plus its `flow.json` and its `check.sql`) goes to **`dags/`**.
+- each **flow is a folder** (its DAG file + `flow.json` + `check.sql`) that goes to
+  **`dags/`** as `dags/<flow>/` — the three files travel together, so paths resolve.
 
-| | Library | DAG files |
+| | Library | Flow folders |
 |---|---|---|
-| **Local (`composer-dev`)** | `<env>/plugins/dagbuilders/` | `<env>/dags/` |
-| **GCP Composer** | `gs://<composer-bucket>/plugins/dagbuilders/` | `gs://<composer-bucket>/dags/` |
+| **Local (`composer-dev`)** | `<env>/plugins/dagbuilders/` | `<env>/dags/<flow>/` |
+| **GCP Composer** | `gs://<composer-bucket>/plugins/dagbuilders/` | `gs://<composer-bucket>/dags/<flow>/` |
 
 On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer repo:
 **[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**.
@@ -141,8 +142,8 @@ On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer
 
 > Verified on a real Airflow 3 (Composer 3) environment — the whole-DAG build, the
 > single output Asset on `end`, optional input Assets as inlets on `start`, the
-> conditional `check` running from the in-memory `check.sql` (it still builds after the
-> file is deleted), and the single-task worker parse.
+> conditional `check` running from its `check.sql` (read once into memory), and the
+> single-task worker parse.
 
 ## Run it
 
@@ -157,7 +158,7 @@ Building the DAG needs Airflow:
 
 ```bash
 pip install "apache-airflow==3.*" apache-airflow-providers-google
-python3 examples/build_demo.py examples/customers_ingest.json
+python3 examples/build_demo.py examples/customers_daily_ingest/flow.json
 ```
 
 ## Layout
@@ -171,7 +172,7 @@ src/dagbuilders/
 └── ingestion/           # the ingestion kind
     ├── builder.py       # IngestionBuilder — one operator per task (extract → load → check)
     └── config.py        # IngestionConfig — self-validating dataclass, requires check.sql
-examples/                # a flow.json + its check.sql + a runnable build demo
+examples/                # a per-flow folder (flow.json + check.sql) + a runnable build demo
 tests/                   # pure-python config tests + Airflow builder tests (auto-skipped)
 ```
 
