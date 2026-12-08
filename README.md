@@ -146,7 +146,7 @@ Two folders, one rule each:
 | **GCP Composer** | `gs://<composer-bucket>/plugins/dagbuilders/` | `gs://<composer-bucket>/dags/<flow>/` |
 
 On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer repo:
-**[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**.
+**[qguyot-orders-ingestion](https://github.com/mithy45/qguyot-orders-ingestion)**.
 
 ### Two Composer gotchas (learned the hard way)
 
@@ -176,7 +176,7 @@ Building a DAG needs Airflow. The four-line DAG that calls this library is gener
 the platform's CI/CD, not written by hand — see how in
 **[qguyot-data-cicd](https://github.com/mithy45/qguyot-data-cicd)** (the generic template
 it drops into each flow folder), and the example flow folders it consumes in
-**[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**.
+**[qguyot-orders-ingestion](https://github.com/mithy45/qguyot-orders-ingestion)**.
 Put this library on the `PYTHONPATH` (or in Composer's `plugins/`) and the generated DAG resolves.
 
 ```bash
