@@ -199,4 +199,18 @@ tests/                   # pure-python config tests + Airflow builder tests (aut
 
 Adding a new kind = a new folder with its `builder.py` + `config.py`.
 
+## Validating a flow from another repo
+
+This repo is the source of truth for whether a flow's config is valid. It exposes a
+**per-type validation endpoint** as a reusable workflow, so another repo (e.g. a central
+CI/CD) can send a flow's config and get the errors back — without importing or
+re-implementing anything:
+
+```
+.github/workflows/validate-ingestion.yml   # calls DagConfig.validate via ci/validate_ingestion.py
+```
+
+Each repo type gets its own `validate-<type>.yml` as more types are added. Callers invoke
+it with `uses: mithy45/qguyot-airflow-dag-builders/.github/workflows/validate-ingestion.yml@main`.
+
 > Example code, written from scratch to illustrate the approach — not production code.

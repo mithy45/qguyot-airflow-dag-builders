@@ -1,12 +1,13 @@
-name: validate-ingestion-config
+name: validate-ingestion
 
-# The validation endpoint of the platform: another repo (e.g. the central CI/CD) calls
-# this with a flow's config and gets its errors back. Validation uses this repo's own
-# IngestionConfig — the single source of truth — so callers never re-implement the rules.
+# Validation endpoint for the **ingestion** repo type: another repo (e.g. the central
+# CI/CD) calls this with a flow's config and gets its errors back, validated against this
+# repo's own IngestionConfig — the single source of truth. Each repo type gets its own
+# validate-<type>.yml here as more types are added.
 #
 #   jobs:
 #     validate:
-#       uses: mithy45/qguyot-airflow-dag-builders/.github/workflows/validate.yml@main
+#       uses: mithy45/qguyot-airflow-dag-builders/.github/workflows/validate-ingestion.yml@main
 #       with:
 #         config_json:   ${{ needs.prepare.outputs.config }}
 #         transform_sql: ${{ needs.prepare.outputs.transform_sql }}
@@ -29,7 +30,7 @@ jobs:
       errors: ${{ steps.run.outputs.errors }}
     steps:
       # In a reusable workflow, checkout defaults to the *caller* repo — pull this
-      # library explicitly so validate_payload.py and src/dagbuilders are present.
+      # library explicitly so validate_ingestion.py and src/dagbuilders are present.
       - uses: actions/checkout@v4
         with:
           repository: mithy45/qguyot-airflow-dag-builders
@@ -41,4 +42,4 @@ jobs:
           CONFIG_JSON: ${{ inputs.config_json }}
           TRANSFORM_SQL: ${{ inputs.transform_sql }}
           CHECK_SQL: ${{ inputs.check_sql }}
-        run: python ci/validate_payload.py
+        run: python ci/validate_ingestion.py
