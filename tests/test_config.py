@@ -12,12 +12,12 @@ from dagbuilders import IngestionConfig  # noqa: E402
 
 def ingestion_block(**overrides):
     block = {
-        "project": "data-platform-prod",
-        "source_bucket": "landing-zone",
-        "source_glob": "crm/customers/dt=*/*.jsonl",
+        "bucket": "landing-zone",
+        "glob": "crm/customers/dt=*/*.jsonl",
         "file_format": "NEWLINE_DELIMITED_JSON",
-        "raw_table": "crm_raw.customers",
-        "target_table": "crm.customers",
+        "project": "data-platform-prod",
+        "dataset": "crm",
+        "table": "customers",
     }
     block.update(overrides)
     return block
@@ -34,8 +34,8 @@ def raw(**overrides):
 
 
 class IngestionConfigTest(unittest.TestCase):
-    TRANSFORM_SQL = "INSERT INTO `crm.customers` SELECT * FROM `crm_raw.customers_*`"
-    CHECK_SQL = "SELECT COUNT(*) > 0 FROM `crm.customers`"
+    TRANSFORM_SQL = "INSERT INTO `{{ params.target }}` SELECT * FROM `{{ params.raw }}_*`"
+    CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.target }}`"
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -48,22 +48,31 @@ class IngestionConfigTest(unittest.TestCase):
 
     def test_from_dict_maps_the_ingestion_block(self):
         cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
-        self.assertEqual(cfg.project, "data-platform-prod")
-        self.assertEqual(cfg.source_bucket, "landing-zone")
-        self.assertEqual(cfg.source_glob, "crm/customers/dt=*/*.jsonl")
+        self.assertEqual(cfg.bucket, "landing-zone")
+        self.assertEqual(cfg.glob, "crm/customers/dt=*/*.jsonl")
         self.assertEqual(cfg.file_format, "NEWLINE_DELIMITED_JSON")
-        self.assertEqual(cfg.raw_table, "crm_raw.customers")
-        self.assertEqual(cfg.target_table, "crm.customers")
+        self.assertEqual(cfg.project, "data-platform-prod")
+        self.assertEqual(cfg.dataset, "crm")
+        self.assertEqual(cfg.table, "customers")
+
+    def test_target_and_raw_are_derived(self):
+        cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
+        self.assertEqual(cfg.target, "data-platform-prod.crm.customers")
+        self.assertEqual(cfg.raw, "data-platform-prod.crm.customers_raw")
 
     def test_transform_sql_is_read_once_into_memory(self):
         cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
         self.assertEqual(cfg.transform_sql, self.TRANSFORM_SQL)
-        Path(self.base, "transform.sql").unlink()        # gone at "build time"
-        self.assertEqual(cfg.transform_sql, self.TRANSFORM_SQL)  # still in memory
+        Path(self.base, "transform.sql").unlink()
+        self.assertEqual(cfg.transform_sql, self.TRANSFORM_SQL)
 
-    def test_missing_target_table_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "target_table"):
-            IngestionConfig.from_dict(raw(ingestion=ingestion_block(target_table="")), base_dir=self.base)
+    def test_missing_table_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "table"):
+            IngestionConfig.from_dict(raw(ingestion=ingestion_block(table="")), base_dir=self.base)
+
+    def test_missing_bucket_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "bucket"):
+            IngestionConfig.from_dict(raw(ingestion=ingestion_block(bucket="")), base_dir=self.base)
 
     def test_missing_name_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "'name'"):
@@ -96,9 +105,9 @@ class IngestionConfigTest(unittest.TestCase):
         self.assertEqual(IngestionConfig.validate(raw(), base_dir=self.base), [])
 
     def test_validate_returns_errors_for_a_bad_flow(self):
-        errors = IngestionConfig.validate(raw(ingestion=ingestion_block(target_table="")), base_dir=self.base)
+        errors = IngestionConfig.validate(raw(ingestion=ingestion_block(table="")), base_dir=self.base)
         self.assertTrue(errors)
-        self.assertIn("target_table", errors[0])
+        self.assertIn("table", errors[0])
 
 
 if __name__ == "__main__":

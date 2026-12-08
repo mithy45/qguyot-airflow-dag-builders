@@ -18,8 +18,8 @@ except Exception:
     HAS_AIRFLOW = False
 
 PARSING_TASK_ENV = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
-TRANSFORM_SQL = "INSERT INTO `crm.customers` SELECT * FROM `crm_raw.customers_*` WHERE _TABLE_SUFFIX = @run_date"
-CHECK_SQL = "SELECT COUNT(*) > 0 FROM `crm.customers`"
+TRANSFORM_SQL = "INSERT INTO `{{ params.target }}` SELECT * FROM `{{ params.raw }}_*` WHERE _TABLE_SUFFIX = @run_date"
+CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.target }}`"
 
 
 @unittest.skipUnless(HAS_AIRFLOW, "requires apache-airflow + providers")
@@ -35,12 +35,12 @@ class IngestionBuilderTest(unittest.TestCase):
 
     def builder(self, input_assets=None, resources=None, **ingestion_overrides):
         ingestion = {
-            "project": "data-platform-prod",
-            "source_bucket": "landing-zone",
-            "source_glob": "crm/customers/dt=*/*.jsonl",
+            "bucket": "landing-zone",
+            "glob": "crm/customers/dt=*/*.jsonl",
             "file_format": "NEWLINE_DELIMITED_JSON",
-            "raw_table": "crm_raw.customers",
-            "target_table": "crm.customers",
+            "project": "data-platform-prod",
+            "dataset": "crm",
+            "table": "customers",
         }
         ingestion.update(ingestion_overrides)
         return IngestionBuilder(IngestionConfig.from_dict({
@@ -61,31 +61,22 @@ class IngestionBuilderTest(unittest.TestCase):
         self.assertIn("end", tasks["transform"].downstream_task_ids)
 
     def test_check_adds_a_task_and_reroutes(self):
-        dag = self.builder(enable_check=True).build()
-        tasks = {t.task_id: t for t in dag.tasks}
+        tasks = {t.task_id: t for t in self.builder(enable_check=True).build().tasks}
         self.assertIn("check", tasks)
         self.assertIn("check", tasks["transform"].downstream_task_ids)
         self.assertIn("end", tasks["check"].downstream_task_ids)
         self.assertNotIn("end", tasks["transform"].downstream_task_ids)
 
-    def test_task_ids_are_conditional(self):
-        self.assertEqual(self.builder().task_ids, ["load_raw", "transform"])
-        self.assertEqual(self.builder(enable_check=True).task_ids, ["load_raw", "transform", "check"])
-
-    def test_load_raw_targets_a_date_sharded_table(self):
+    def test_load_raw_targets_the_date_sharded_raw_staging(self):
         load = {t.task_id: t for t in self.builder().build().tasks}["load_raw"]
         self.assertEqual(load.destination_project_dataset_table,
-                         "data-platform-prod.crm_raw.customers_{{ ds_nodash }}")
+                         "data-platform-prod.crm.customers_raw_{{ ds_nodash }}")
         self.assertEqual(load.source_objects, ["crm/customers/dt=*/*.jsonl"])
 
-    def test_transform_uses_the_in_memory_sql(self):
+    def test_transform_injects_target_and_raw_params(self):
         transform = {t.task_id: t for t in self.builder().build().tasks}["transform"]
-        self.assertEqual(transform.configuration["query"]["query"], TRANSFORM_SQL)
-
-    def test_transform_builds_from_memory_even_if_the_file_is_gone(self):
-        b = self.builder()
-        Path(self.base, "transform.sql").unlink()
-        transform = {t.task_id: t for t in b.build().tasks}["transform"]
+        self.assertEqual(transform.params["target"], "data-platform-prod.crm.customers")
+        self.assertEqual(transform.params["raw"], "data-platform-prod.crm.customers_raw")
         self.assertEqual(transform.configuration["query"]["query"], TRANSFORM_SQL)
 
     def test_output_asset_on_end_named_after_the_config(self):

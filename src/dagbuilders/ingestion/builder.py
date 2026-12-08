@@ -2,14 +2,16 @@
 
     load_raw -> transform -> [check]
 
-- ``load_raw`` loads the globbed source files into a **date-sharded** raw BigQuery table
-  (``raw_table_YYYYMMDD``) — one operator, native GCS/BigQuery wildcard matching.
-- ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target, with the
-  transformations), binding ``@run_date`` to the run's date.
+- ``load_raw`` loads the globbed source files into the **date-sharded raw staging table**
+  derived from the target (``<project>.<dataset>.<table>_raw_YYYYMMDD``).
+- ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target). The target
+  and the raw staging prefix are injected as Jinja params (``{{ params.target }}`` /
+  ``{{ params.raw }}``), so the SQL never hard-codes them and the config stays the source
+  of truth. ``@run_date`` is bound to the run's date.
 - ``check`` (only when ``enable_check``) asserts the result with the flow's ``check.sql``.
 
-Tasks and edges are **conditional on the config**. The SQL was read once into the config,
-so the builder opens no file. The mother emits the single output Asset on ``end``.
+The SQL was read once into the config, so the builder opens no file. The mother emits the
+single output Asset on ``end``.
 """
 from __future__ import annotations
 
@@ -51,21 +53,27 @@ class IngestionBuilder(DagBuilder):
             deps.append(("transform", "check"))
         return deps
 
+    @property
+    def _sql_params(self) -> dict:
+        """What the flow's SQL can reference: the target and the raw staging prefix."""
+        return {"target": self.config.target, "raw": self.config.raw}
+
     # --- per-task operators ------------------------------------------------
     def make_load_raw_task(self):
         cfg = self.config
         return GCSToBigQueryOperator(
             task_id="load_raw",
-            bucket=cfg.source_bucket,
-            source_objects=[cfg.source_glob],                 # a glob, matched natively
+            bucket=cfg.bucket,
+            source_objects=[cfg.glob],                        # a glob, matched natively
             source_format=cfg.file_format,
-            destination_project_dataset_table=f"{cfg.project}.{cfg.raw_table}_{{{{ ds_nodash }}}}",
+            destination_project_dataset_table=f"{cfg.raw}_{{{{ ds_nodash }}}}",  # date-sharded staging
             write_disposition="WRITE_TRUNCATE",
         )
 
     def make_transform_task(self):
         return BigQueryInsertJobOperator(
             task_id="transform",
+            params=self._sql_params,                          # {{ params.target }} / {{ params.raw }}
             configuration={
                 "query": {
                     "query": self.config.transform_sql,       # in-memory content of transform.sql
@@ -82,4 +90,9 @@ class IngestionBuilder(DagBuilder):
         )
 
     def make_check_task(self):
-        return BigQueryCheckOperator(task_id="check", sql=self.config.check_sql, use_legacy_sql=False)
+        return BigQueryCheckOperator(
+            task_id="check",
+            params=self._sql_params,                          # {{ params.target }} usable in check.sql
+            sql=self.config.check_sql,
+            use_legacy_sql=False,
+        )
