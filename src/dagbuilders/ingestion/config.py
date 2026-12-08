@@ -1,7 +1,13 @@
-"""Configuration for an ingestion flow — validates what ingestion needs."""
+"""Configuration for an ingestion flow — validates what ingestion needs.
+
+The ingestion contract: read globbed files from a bucket, load them **raw into a
+date-sharded table**, then run a **transform** (INSERT INTO the target), optionally
+followed by a **quality check**. The SQL lives in the flow's own files (``transform.sql``,
+and ``check.sql`` when the check is enabled), read **once** here and held in memory.
+"""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from dagbuilders.config import DagConfig
@@ -10,60 +16,65 @@ from dagbuilders.config import DagConfig
 @dataclass
 class IngestionConfig(DagConfig):
     project: str = ""
-    dataset: str = ""
-    table: str = ""
     source_bucket: str = ""
-    source_objects: list[str] = field(default_factory=list)
-    source_format: str = "CSV"
+    source_glob: str = ""          # a glob (wildcards) — GCS/BigQuery match it natively
+    file_format: str = "CSV"
+    raw_table: str = ""            # "dataset.table"; loaded date-sharded as raw_table_YYYYMMDD
+    target_table: str = ""         # "dataset.table"
     enable_check: bool = False
-    # The check query's **content**, read once (from the flow's check.sql) and held in
-    # memory. The builder never touches the filesystem, so building the DAG — including
-    # the single-task parse on a worker — depends on no external file.
-    check_sql: str | None = None
+    # Read once from the flow folder, kept in memory — the builder opens no file at build time.
+    transform_sql: str | None = None   # from transform.sql (required)
+    check_sql: str | None = None       # from check.sql (required only when enable_check)
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        missing = [k for k in ("project", "dataset", "table", "source_bucket") if not getattr(self, k)]
+        missing = [
+            k for k in ("project", "source_bucket", "source_glob", "raw_table", "target_table")
+            if not getattr(self, k)
+        ]
         if missing:
             raise ValueError(
                 "config error: " + ", ".join(f"'{k}'" for k in missing) + " required for an ingestion flow"
             )
-        if self.enable_check and not self.check_sql:
+        if not self.transform_sql:
             raise ValueError(
-                "config error: enable_check is set but check.sql content is missing "
+                "config error: transform.sql content is missing "
                 "(build the config with from_dict(..., base_dir=<flow dir>))"
             )
+        if self.enable_check and not self.check_sql:
+            raise ValueError("config error: enable_check is set but check.sql content is missing")
 
     @classmethod
     def from_dict(cls, data: dict, base_dir=None) -> "IngestionConfig":
         """Build (and validate) an IngestionConfig from a raw config dict.
 
-        ``base_dir`` is the flow directory (where ``flow.json`` lives). When the quality
-        check is enabled, the SQL is read **once, here** from ``<base_dir>/check.sql`` and
-        its content is stored on the config; nothing reads the file again afterwards.
+        ``base_dir`` is the flow directory (where ``flow.json`` lives). The SQL files are
+        read **once, here**: ``transform.sql`` (always) and ``check.sql`` (when the check
+        is enabled); their content is stored on the config and nothing reads them again.
         """
         ingestion = data.get("ingestion", {}) or {}
         enable_check = bool(ingestion.get("enable_check", False))
 
-        check_sql = None
-        if enable_check:
+        def read_sql(filename: str) -> str:
             if base_dir is None:
-                raise ValueError(
-                    "config error: enable_check is set but no flow directory was given to read check.sql"
-                )
-            sql_file = Path(base_dir) / "check.sql"
-            if not sql_file.is_file():
-                raise ValueError(f"config error: check.sql not found at '{sql_file}'")
-            check_sql = sql_file.read_text()
+                raise ValueError(f"config error: no flow directory given to read {filename}")
+            path = Path(base_dir) / filename
+            if not path.is_file():
+                raise ValueError(f"config error: {filename} not found at '{path}'")
+            return path.read_text()
+
+        transform_sql = read_sql("transform.sql")
+        check_sql = read_sql("check.sql") if enable_check else None
 
         return cls(
             **cls._base_fields(data),          # common fields + the resources block (base class)
             project=ingestion.get("project", ""),
-            dataset=ingestion.get("dataset", ""),
-            table=ingestion.get("table", ""),
             source_bucket=ingestion.get("source_bucket", ""),
-            source_objects=list(ingestion.get("source_objects", [])),
-            source_format=ingestion.get("source_format", "CSV"),
+            source_glob=ingestion.get("source_glob", ""),
+            file_format=ingestion.get("file_format", "CSV"),
+            raw_table=ingestion.get("raw_table", ""),
+            target_table=ingestion.get("target_table", ""),
             enable_check=enable_check,
+            transform_sql=transform_sql,
             check_sql=check_sql,
         )

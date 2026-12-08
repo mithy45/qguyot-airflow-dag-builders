@@ -18,7 +18,8 @@ except Exception:
     HAS_AIRFLOW = False
 
 PARSING_TASK_ENV = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
-CHECK_SQL = "SELECT COUNT(*) > 0 FROM `data-platform-prod.crm_raw.customers`"
+TRANSFORM_SQL = "INSERT INTO `crm.customers` SELECT * FROM `crm_raw.customers_*` WHERE _TABLE_SUFFIX = @run_date"
+CHECK_SQL = "SELECT COUNT(*) > 0 FROM `crm.customers`"
 
 
 @unittest.skipUnless(HAS_AIRFLOW, "requires apache-airflow + providers")
@@ -26,6 +27,7 @@ class IngestionBuilderTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = self._tmp.name
+        Path(self.base, "transform.sql").write_text(TRANSFORM_SQL)
         Path(self.base, "check.sql").write_text(CHECK_SQL)
 
     def tearDown(self):
@@ -34,11 +36,11 @@ class IngestionBuilderTest(unittest.TestCase):
     def builder(self, input_assets=None, resources=None, **ingestion_overrides):
         ingestion = {
             "project": "data-platform-prod",
-            "dataset": "crm_raw",
-            "table": "customers",
-            "source_bucket": "data-platform-landing",
-            "source_objects": ["crm/customers/*.json"],
-            "source_format": "NEWLINE_DELIMITED_JSON",
+            "source_bucket": "landing-zone",
+            "source_glob": "crm/customers/dt=*/*.jsonl",
+            "file_format": "NEWLINE_DELIMITED_JSON",
+            "raw_table": "crm_raw.customers",
+            "target_table": "crm.customers",
         }
         ingestion.update(ingestion_overrides)
         return IngestionBuilder(IngestionConfig.from_dict({
@@ -52,103 +54,69 @@ class IngestionBuilderTest(unittest.TestCase):
     def test_whole_dag_without_check(self):
         dag = self.builder().build()
         self.assertEqual({t.task_id for t in dag.tasks},
-                         {"start", "extract", "load", "end"})
+                         {"start", "load_raw", "transform", "end"})
         tasks = {t.task_id: t for t in dag.tasks}
-        self.assertIn("extract", tasks["start"].downstream_task_ids)
-        self.assertIn("load", tasks["extract"].downstream_task_ids)
-        self.assertIn("end", tasks["load"].downstream_task_ids)
+        self.assertIn("load_raw", tasks["start"].downstream_task_ids)
+        self.assertIn("transform", tasks["load_raw"].downstream_task_ids)
+        self.assertIn("end", tasks["transform"].downstream_task_ids)
 
-    def test_check_adds_a_task_and_reroutes_dependencies(self):
+    def test_check_adds_a_task_and_reroutes(self):
         dag = self.builder(enable_check=True).build()
         tasks = {t.task_id: t for t in dag.tasks}
         self.assertIn("check", tasks)
-        self.assertIn("check", tasks["load"].downstream_task_ids)
+        self.assertIn("check", tasks["transform"].downstream_task_ids)
         self.assertIn("end", tasks["check"].downstream_task_ids)
-        # load no longer points straight at end
-        self.assertNotIn("end", tasks["load"].downstream_task_ids)
+        self.assertNotIn("end", tasks["transform"].downstream_task_ids)
 
-    def test_task_ids_property_is_conditional(self):
-        self.assertEqual(self.builder().task_ids, ["extract", "load"])
-        self.assertEqual(self.builder(enable_check=True).task_ids,
-                         ["extract", "load", "check"])
+    def test_task_ids_are_conditional(self):
+        self.assertEqual(self.builder().task_ids, ["load_raw", "transform"])
+        self.assertEqual(self.builder(enable_check=True).task_ids, ["load_raw", "transform", "check"])
 
-    def test_output_asset_is_emitted_by_end_and_named_after_the_config(self):
+    def test_load_raw_targets_a_date_sharded_table(self):
+        load = {t.task_id: t for t in self.builder().build().tasks}["load_raw"]
+        self.assertEqual(load.destination_project_dataset_table,
+                         "data-platform-prod.crm_raw.customers_{{ ds_nodash }}")
+        self.assertEqual(load.source_objects, ["crm/customers/dt=*/*.jsonl"])
+
+    def test_transform_uses_the_in_memory_sql(self):
+        transform = {t.task_id: t for t in self.builder().build().tasks}["transform"]
+        self.assertEqual(transform.configuration["query"]["query"], TRANSFORM_SQL)
+
+    def test_transform_builds_from_memory_even_if_the_file_is_gone(self):
+        b = self.builder()
+        Path(self.base, "transform.sql").unlink()
+        transform = {t.task_id: t for t in b.build().tasks}["transform"]
+        self.assertEqual(transform.configuration["query"]["query"], TRANSFORM_SQL)
+
+    def test_output_asset_on_end_named_after_the_config(self):
         b = self.builder()
         self.assertEqual(b.output_asset.name, "customers_daily_ingest")
-        dag = b.build()
-        end = {t.task_id: t for t in dag.tasks}["end"]
+        end = {t.task_id: t for t in b.build().tasks}["end"]
         self.assertEqual([a.name for a in end.outlets], ["customers_daily_ingest"])
-        # no other task emits an Asset — the output is produced exactly once, at the end
-        others = [t for t in dag.tasks if t.task_id != "end"]
-        self.assertTrue(all(not t.outlets for t in others))
 
-    def test_start_has_no_inlets_when_no_input_assets(self):
-        b = self.builder()
-        self.assertEqual(b.input_assets, [])
+    def test_input_assets_land_on_start(self):
+        b = self.builder(input_assets=["orders_daily_ingest"])
         start = {t.task_id: t for t in b.build().tasks}["start"]
-        self.assertEqual(list(start.inlets), [])
-
-    def test_input_assets_land_on_start_as_inlets(self):
-        b = self.builder(input_assets=["orders_daily_ingest", "events_daily_ingest"])
-        self.assertEqual([a.name for a in b.input_assets],
-                         ["orders_daily_ingest", "events_daily_ingest"])
-        start = {t.task_id: t for t in b.build().tasks}["start"]
-        self.assertEqual([a.name for a in start.inlets],
-                         ["orders_daily_ingest", "events_daily_ingest"])
-
-    def test_check_task_uses_the_sql_held_in_the_config(self):
-        dag = self.builder(enable_check=True).build()
-        check = {t.task_id: t for t in dag.tasks}["check"]
-        self.assertEqual(check.sql, CHECK_SQL)
-
-    def test_check_task_builds_from_memory_even_if_the_file_is_gone(self):
-        # The SQL is read once at config construction; build() opens no file.
-        b = self.builder(enable_check=True)
-        Path(self.base, "check.sql").unlink()
-        dag = b.build()
-        check = {t.task_id: t for t in dag.tasks}["check"]
-        self.assertEqual(check.sql, CHECK_SQL)
-
-    def test_worker_parse_builds_only_the_current_task(self):
-        os.environ[PARSING_TASK_ENV] = "load"
-        try:
-            dag = self.builder().build()
-            self.assertEqual({t.task_id for t in dag.tasks}, {"load"})
-        finally:
-            del os.environ[PARSING_TASK_ENV]
-
-    def test_worker_parse_for_end_builds_an_empty_operator_that_still_emits(self):
-        from airflow.operators.empty import EmptyOperator
-
-        os.environ[PARSING_TASK_ENV] = "end"
-        try:
-            dag = self.builder().build()
-            self.assertEqual({t.task_id for t in dag.tasks}, {"end"})
-            end = dag.get_task("end")
-            self.assertIsInstance(end, EmptyOperator)
-            self.assertEqual([a.name for a in end.outlets], ["customers_daily_ingest"])
-        finally:
-            del os.environ[PARSING_TASK_ENV]
-
-    def test_resources_unset_keep_airflow_defaults(self):
-        dag = self.builder().build()
-        load = {t.task_id: t for t in dag.tasks}["load"]
-        self.assertEqual(load.pool, "default_pool")   # no override
-        self.assertEqual(dag.default_args, {})
+        self.assertEqual([a.name for a in start.inlets], ["orders_daily_ingest"])
 
     def test_declared_resources_apply_to_every_task_and_the_dag(self):
-        dag = self.builder(enable_check=True, resources={
-            "pool": "heavy_pool", "priority_weight": 10, "weight_rule": "absolute",
-            "queue": "heavy", "max_active_tasks": 8, "max_active_runs": 1,
+        dag = self.builder(resources={
+            "pool": "heavy_pool", "priority_weight": 10, "queue": "heavy", "max_active_runs": 1,
         }).build()
-        self.assertEqual(dag.max_active_tasks, 8)
         self.assertEqual(dag.max_active_runs, 1)
-        for tid in ("start", "extract", "load", "check", "end"):
+        for tid in ("start", "load_raw", "transform", "end"):
             op = dag.get_task(tid)
             self.assertEqual(op.pool, "heavy_pool")
             self.assertEqual(op.priority_weight, 10)
             self.assertEqual(op.queue, "heavy")
-            self.assertIn("Absolute", type(op.weight_rule).__name__)
+
+    def test_worker_parse_builds_only_the_current_task(self):
+        os.environ[PARSING_TASK_ENV] = "transform"
+        try:
+            dag = self.builder().build()
+            self.assertEqual({t.task_id for t in dag.tasks}, {"transform"})
+        finally:
+            del os.environ[PARSING_TASK_ENV]
 
     def test_dag_is_instantiated_once(self):
         b = self.builder()

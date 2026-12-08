@@ -44,23 +44,25 @@ The idea in one line: **one config = one flow = one DAG**, generated.
 - **Polymorphism** — `self.make_task(...)` resolves to the subclass's method; the
   mother only declares the contract.
 - **A self-validating config dataclass per kind, `IngestionConfig`** — validates
-  *its own* requirements on construction, so a bad flow fails loudly. When the quality
-  check is enabled it **reads the flow's `check.sql` once, here, and keeps the content in
-  memory** — so the builder itself opens no file, and task construction (including the
-  single-task parse on a worker) does no repeated I/O.
+  *its own* requirements on construction, so a bad flow fails loudly. It **reads the
+  flow's `transform.sql` (and `check.sql` when the check is enabled) once, here, and keeps
+  the content in memory** — so the builder itself opens no file, and task construction
+  (including the single-task parse on a worker) does no repeated I/O.
 - **Single-task parsing on the worker** — `build()` takes no argument and always reads
   `get_parsing_context().task_id`. On the scheduler it is `None` → the whole DAG is
   built. On the worker, the file is parsed once per task and `task_id` is set → a
   **minimalist DAG with only that task** is generated, which keeps parsing cheap.
-- **The ingestion kind does a plain *extract → load → check*** — one operator each:
-  stage to GCS, load into BigQuery (`GCSToBigQueryOperator`), then optionally assert the
-  result (`BigQueryCheckOperator`). The check query is **not** hard-coded: it comes from
-  the flow's own `check.sql`, read once into the config and used from memory.
+- **The ingestion kind does *load_raw → transform → [check]*** — one operator each:
+  load the globbed source files into a **date-sharded** raw table (`GCSToBigQueryOperator`),
+  run the flow's `transform.sql` as an INSERT INTO the target (`BigQueryInsertJobOperator`),
+  then optionally assert the result with `check.sql` (`BigQueryCheckOperator`). The SQL is
+  **not** hard-coded: it comes from the flow's own `transform.sql` / `check.sql`.
 
 ```
-[input Assets] ⇢ start → extract → load → [check] → end ⇢ one output Asset (= config name)
-                 └ inlets (optional)                       └ outlet on end
+[input Assets] ⇢ start → load_raw → transform → [check] → end ⇢ one output Asset (= config name)
+                 └ inlets (optional)                             └ outlet on end
 
+load_raw lands in a date-sharded raw table; transform runs transform.sql (INSERT INTO target)
 [check] appears only when enable_check is set (and reads the flow's check.sql)
 scheduling: input Assets (data-aware) if declared, else the cron
 ```
@@ -113,18 +115,19 @@ class DagBuilder:                                    # the mother
 class IngestionBuilder(DagBuilder):                  # the kind
     @property
     def task_ids(self):
-        ids = ["extract", "load"]
+        ids = ["load_raw", "transform"]
         if self.config.enable_check:
             ids.append("check")
         return ids
 
     def make_task(self, task_id):
-        ...  # dispatch to make_extract_task / make_load_task / make_check_task
+        ...  # dispatch to make_load_raw_task / make_transform_task / make_check_task
 
     def get_dependencies(self):              # only edges between its own tasks
+        deps = [("load_raw", "transform")]
         if self.config.enable_check:
-            return [("extract", "load"), ("load", "check")]
-        return [("extract", "load")]
+            deps.append(("transform", "check"))
+        return deps
 ```
 
 ## Deploying on Cloud Composer
@@ -133,8 +136,9 @@ Two folders, one rule each:
 
 - the **library** (`dagbuilders/`) goes to the environment's **`plugins/`** folder —
   Composer puts `plugins/` on the Python path, so `from dagbuilders import ...` works;
-- each **flow is a folder** (its DAG file + `flow.json` + `check.sql`) that goes to
-  **`dags/`** as `dags/<flow>/` — the three files travel together, so paths resolve.
+- each **flow is a folder** (its DAG file + `flow.json` + `transform.sql`, plus `check.sql`
+  when the check is on) that goes to **`dags/`** as `dags/<flow>/` — the files travel
+  together, so paths resolve.
 
 | | Library | Flow folders |
 |---|---|---|
@@ -154,10 +158,10 @@ On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer
   library and calls `.build()` can contain neither, and Airflow skips it with **no error and
   no DAG**. A one-line comment (`# Airflow DAG`) is enough.
 
-> Verified on a real Airflow 3 (Composer 3) environment — the whole-DAG build, the
-> single output Asset on `end`, optional input Assets as inlets on `start`, the
-> conditional `check` running from its `check.sql` (read once into memory), and the
-> single-task worker parse.
+> Verified on a real Airflow 3 (Composer 3) environment — the whole-DAG build
+> (`load_raw → transform → [check]`), the single output Asset on `end`, optional input
+> Assets as inlets on `start`, the SQL read once into memory (`transform.sql` / `check.sql`),
+> and the single-task worker parse.
 
 ## Run it
 
@@ -168,8 +172,8 @@ The config layer is pure Python (standard library only):
 python3 -m unittest discover -s tests
 ```
 
-Building a DAG needs Airflow. For a complete, runnable flow — a `flow.json`, a `check.sql`
-and a four-line DAG file in a per-flow folder — see the consumer repo
+Building a DAG needs Airflow. For a complete, runnable flow — a `flow.json`, a
+`transform.sql` and a four-line DAG file in a per-flow folder — see the consumer repo
 **[qguyot-airflow-flow-example](https://github.com/mithy45/qguyot-airflow-flow-example)**;
 put this library on the `PYTHONPATH` (or in Composer's `plugins/`) and its DAG resolves.
 
@@ -186,8 +190,8 @@ src/dagbuilders/
 ├── config.py            # DagConfig — the shared base config (no output Asset here)
 ├── builder.py           # DagBuilder — the mother (DAG once, start/end, the output Asset on end)
 └── ingestion/           # the ingestion kind
-    ├── builder.py       # IngestionBuilder — one operator per task (extract → load → check)
-    └── config.py        # IngestionConfig — self-validating dataclass, requires check.sql
+    ├── builder.py       # IngestionBuilder — one operator per task (load_raw → transform → [check])
+    └── config.py        # IngestionConfig — self-validating dataclass, requires transform.sql
 tests/                   # pure-python config tests + Airflow builder tests (auto-skipped)
 ```
 

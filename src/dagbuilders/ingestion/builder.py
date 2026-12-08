@@ -1,29 +1,26 @@
 """The ingestion flow builder.
 
-Tasks and dependencies are **conditional on the config** — enabling the quality
-check adds a ``check`` task after ``load``, and the edges change with it. This class
-only declares edges between its own tasks; the mother links ``start`` and ``end``
-automatically, and the mother's ``end`` task emits the flow's single output Asset.
+    load_raw -> transform -> [check]
 
-The flow is a plain *extract → load → check*: pull from the source and stage it in
-GCS, load the staged files into BigQuery, then (optionally) assert the result. The
-check query is **not** hard-coded here — it comes from the flow's own ``check.sql``,
-read once into the config and used from memory (the builder opens no file).
-One task = one operator.
+- ``load_raw`` loads the globbed source files into a **date-sharded** raw BigQuery table
+  (``raw_table_YYYYMMDD``) — one operator, native GCS/BigQuery wildcard matching.
+- ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target, with the
+  transformations), binding ``@run_date`` to the run's date.
+- ``check`` (only when ``enable_check``) asserts the result with the flow's ``check.sql``.
+
+Tasks and edges are **conditional on the config**. The SQL was read once into the config,
+so the builder opens no file. The mother emits the single output Asset on ``end``.
 """
 from __future__ import annotations
 
-from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.google.cloud.transfers.gcs_to_bigquery import GCSToBigQueryOperator
-from airflow.providers.google.cloud.operators.bigquery import BigQueryCheckOperator
+from airflow.providers.google.cloud.operators.bigquery import (
+    BigQueryInsertJobOperator,
+    BigQueryCheckOperator,
+)
 
 from dagbuilders.builder import DagBuilder
 from dagbuilders.ingestion.config import IngestionConfig
-
-
-def _extract_to_staging(**_):
-    """Placeholder extract step: pull from the source system and stage files in GCS."""
-    return True
 
 
 class IngestionBuilder(DagBuilder):
@@ -34,42 +31,55 @@ class IngestionBuilder(DagBuilder):
 
     @property
     def task_ids(self) -> list[str]:
-        ids = ["extract", "load"]
+        ids = ["load_raw", "transform"]
         if self.config.enable_check:
             ids.append("check")
         return ids
 
     def make_task(self, task_id: str):
-        if task_id == "extract":
-            return self.make_extract_task()
-        if task_id == "load":
-            return self.make_load_task()
+        if task_id == "load_raw":
+            return self.make_load_raw_task()
+        if task_id == "transform":
+            return self.make_transform_task()
         if task_id == "check":
             return self.make_check_task()
         raise ValueError(f"Unknown task: {task_id}")
 
     def get_dependencies(self) -> list[tuple[str, str]]:
-        # Only edges between this kind's own tasks — the mother links start/end.
+        deps = [("load_raw", "transform")]
         if self.config.enable_check:
-            return [("extract", "load"), ("load", "check")]
-        return [("extract", "load")]
+            deps.append(("transform", "check"))
+        return deps
 
     # --- per-task operators ------------------------------------------------
-    def make_extract_task(self):
-        return PythonOperator(task_id="extract", python_callable=_extract_to_staging)
-
-    def make_load_task(self):
+    def make_load_raw_task(self):
         cfg = self.config
         return GCSToBigQueryOperator(
-            task_id="load",
+            task_id="load_raw",
             bucket=cfg.source_bucket,
-            source_objects=cfg.source_objects,
-            destination_project_dataset_table=f"{cfg.project}.{cfg.dataset}.{cfg.table}",
-            source_format=cfg.source_format,
+            source_objects=[cfg.source_glob],                 # a glob, matched natively
+            source_format=cfg.file_format,
+            destination_project_dataset_table=f"{cfg.project}.{cfg.raw_table}_{{{{ ds_nodash }}}}",
             write_disposition="WRITE_TRUNCATE",
         )
 
+    def make_transform_task(self):
+        return BigQueryInsertJobOperator(
+            task_id="transform",
+            configuration={
+                "query": {
+                    "query": self.config.transform_sql,       # in-memory content of transform.sql
+                    "useLegacySql": False,
+                    "queryParameters": [
+                        {
+                            "name": "run_date",
+                            "parameterType": {"type": "STRING"},
+                            "parameterValue": {"value": "{{ ds_nodash }}"},
+                        }
+                    ],
+                }
+            },
+        )
+
     def make_check_task(self):
-        # The SQL was read once into the config (from the flow's check.sql); we use the
-        # in-memory content here — no filesystem access at build time.
         return BigQueryCheckOperator(task_id="check", sql=self.config.check_sql, use_legacy_sql=False)
