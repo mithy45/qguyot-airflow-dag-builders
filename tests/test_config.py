@@ -92,6 +92,14 @@ class IngestionConfigTest(unittest.TestCase):
         cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
         self.assertFalse(hasattr(cfg, "output_assets"))
 
+    def test_validate_returns_no_errors_for_a_valid_flow(self):
+        self.assertEqual(IngestionConfig.validate(raw(), base_dir=self.base), [])
+
+    def test_validate_returns_errors_for_a_bad_flow(self):
+        errors = IngestionConfig.validate(raw(ingestion=ingestion_block(target_table="")), base_dir=self.base)
+        self.assertTrue(errors)
+        self.assertIn("target_table", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,20 @@ class DagConfig:
         if not self.name:
             raise ValueError("config error: 'name' is required")
 
+    @classmethod
+    def validate(cls, data: dict, base_dir=None) -> list[str]:
+        """Return a flow's validation errors (empty list if valid).
+
+        The single source of truth: it just builds the config via ``from_dict`` and turns
+        any failure into a message, so callers (e.g. a CI step) never re-implement the
+        rules. Call it on the kind's config — e.g. ``IngestionConfig.validate(data, base_dir)``.
+        """
+        try:
+            cls.from_dict(data, base_dir=base_dir)
+        except Exception as exc:  # noqa: BLE001 — surface the message, whatever the cause
+            return [str(exc)]
+        return []
+
     @staticmethod
     def _base_fields(data: dict) -> dict:
         """Extract the fields common to every flow kind from a raw config dict — the
