@@ -28,7 +28,11 @@ jobs:
     outputs:
       errors: ${{ steps.run.outputs.errors }}
     steps:
-      - uses: actions/checkout@v4                     # the library itself
+      # In a reusable workflow, checkout defaults to the *caller* repo — pull this
+      # library explicitly so validate_payload.py and src/dagbuilders are present.
+      - uses: actions/checkout@v4
+        with:
+          repository: mithy45/qguyot-airflow-dag-builders
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
