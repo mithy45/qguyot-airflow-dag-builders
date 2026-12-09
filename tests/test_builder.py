@@ -45,6 +45,7 @@ class IngestionBuilderTest(unittest.TestCase):
             "bucket": "landing-zone",
             "glob": "crm/customers/dt=*/*.jsonl",
             "file_format": "NEWLINE_DELIMITED_JSON",
+            "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw"},
             "sql_params": {
                 "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
                 "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
@@ -95,6 +96,7 @@ class IngestionBuilderTest(unittest.TestCase):
             "ingestion": {
                 "bucket": "landing-zone",
                 "glob": "crm/customers/dt=*/*.jsonl",
+                "target": {"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers_raw"},
                 "sql_params": {
                     "target": {"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers"},
                     "source": {"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers_raw_*"}
@@ -102,6 +104,7 @@ class IngestionBuilderTest(unittest.TestCase):
             }
         }"""
         cfg = IngestionConfig.from_json(text, base_dir=self.base)
+        self.assertEqual(cfg.target["project"], "data-platform-dev")
         self.assertEqual(cfg.sql_params["target"]["project"], "data-platform-dev")
         self.assertEqual(cfg.sql_params["source"]["project"], "data-platform-dev")
 

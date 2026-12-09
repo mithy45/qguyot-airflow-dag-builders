@@ -15,6 +15,7 @@ def ingestion_block(**overrides):
         "bucket": "landing-zone",
         "glob": "crm/customers/dt=*/*.jsonl",
         "file_format": "NEWLINE_DELIMITED_JSON",
+        "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw"},
         "sql_params": {
             "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
             "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
@@ -65,6 +66,17 @@ class IngestionConfigTest(unittest.TestCase):
             "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
             "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
         })
+
+    def test_target_is_passed_through_verbatim(self):
+        cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
+        self.assertEqual(cfg.target,
+                          {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw"})
+
+    def test_missing_load_raw_target_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "'target' needs"):
+            IngestionConfig.from_dict(raw(ingestion=ingestion_block(
+                target={"project": "data-platform-prod", "dataset": "crm", "table": ""}
+            )), base_dir=self.base)
 
     def test_transform_sql_is_read_once_into_memory(self):
         cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)

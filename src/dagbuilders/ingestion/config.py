@@ -1,23 +1,29 @@
 """Configuration for an ingestion flow — validates what ingestion needs.
 
-The ingestion contract: read globbed files from a ``bucket``, load them **raw**, then
-**transform** (INSERT INTO the target), optionally followed by a **quality check**.
+The ingestion contract: read globbed files from a ``bucket``, load them **raw** into
+``target`` (the ``GCSToBigQueryOperator`` destination), then **transform** (INSERT INTO the
+SQL target, reading the SQL source), optionally followed by a **quality check**.
 
-Both tables the SQL touches are structured the same way, under one ``sql_params`` keyword
-in flow.json::
+Two separate, same-shaped ``{project, dataset, table}`` blocks in flow.json, for two
+separate concerns::
 
+    "target": {"project": ..., "dataset": ..., "table": "customers_raw"},
     "sql_params": {
       "target":  {"project": ..., "dataset": ..., "table": "customers"},
       "source":  {"project": ..., "dataset": ..., "table": "customers_raw_*"}
     }
 
-``sql_params`` is kept **as a single dict** and injected into the SQL tasks verbatim — the
-builder doesn't pick it apart into its own fields. ``transform.sql`` writes
-``{{ params.target.project }}.{{ params.target.dataset }}.{{ params.target.table }}`` and
-reads ``{{ params.source.project }}.{{ params.source.dataset }}.{{ params.source.table }}``.
-Nothing is derived: ``source.table`` already carries the raw staging's wildcard pattern
-(e.g. ``customers_raw_*``) exactly as the flow wants it read; flow.json is the only place
-the exact names live.
+- ``target`` (top level) is the **operator's own destination**: where ``load_raw`` writes
+  each run — the builder appends the run's date itself (``<table>_{{ ds_nodash }}``), so
+  ``table`` here is the raw staging's *base* name, no wildcard.
+- ``sql_params`` is kept **as a single dict** and injected into the SQL tasks verbatim — the
+  builder doesn't pick it apart. ``transform.sql`` writes
+  ``{{ params.target.project }}.{{ params.target.dataset }}.{{ params.target.table }}`` and
+  reads ``{{ params.source.project }}.{{ params.source.dataset }}.{{ params.source.table }}``.
+  Nothing is derived: ``source.table`` already carries the wildcard pattern
+  (e.g. ``customers_raw_*``) exactly as the flow wants it read.
+
+flow.json is the only place any of these exact names live.
 
 The SQL lives in the flow's own files (``transform.sql``, and ``check.sql`` when the check
 is enabled), read **once** here and held in memory.
@@ -35,6 +41,9 @@ class IngestionConfig(DagConfig):
     bucket: str = ""               # source GCS bucket
     glob: str = ""                 # a glob (wildcards) — GCS/BigQuery match it natively
     file_format: str = "CSV"
+    # load_raw's own destination: {"project": ..., "dataset": ..., "table": ...} — table is
+    # the raw staging's base name (no wildcard); the builder appends "_{{ ds_nodash }}".
+    target: dict = field(default_factory=dict)
     # Injected as-is into the SQL tasks' Jinja params: {"target": {...}, "source": {...}}.
     sql_params: dict = field(default_factory=dict)
     enable_check: bool = False
@@ -49,6 +58,8 @@ class IngestionConfig(DagConfig):
             raise ValueError(
                 "config error: " + ", ".join(f"'{k}'" for k in missing) + " required for an ingestion flow"
             )
+        if not all(self.target.get(f) for f in ("project", "dataset", "table")):
+            raise ValueError("config error: 'target' needs 'project', 'dataset' and 'table'")
         for key in ("target", "source"):
             block = self.sql_params.get(key) or {}
             if not all(block.get(f) for f in ("project", "dataset", "table")):
@@ -90,6 +101,7 @@ class IngestionConfig(DagConfig):
             bucket=ingestion.get("bucket", ""),
             glob=ingestion.get("glob", ""),
             file_format=ingestion.get("file_format", "CSV"),
+            target=dict(ingestion.get("target", {}) or {}),
             sql_params=dict(ingestion.get("sql_params", {}) or {}),
             enable_check=enable_check,
             transform_sql=transform_sql,
