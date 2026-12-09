@@ -18,8 +18,12 @@ except Exception:
     HAS_AIRFLOW = False
 
 PARSING_TASK_ENV = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
-TRANSFORM_SQL = "INSERT INTO `{{ params.target }}` SELECT * FROM `{{ params.raw }}_*` WHERE _TABLE_SUFFIX = @run_date"
-CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.target }}`"
+TRANSFORM_SQL = (
+    "INSERT INTO `{{ params.project }}.{{ params.dataset }}.{{ params.table }}` "
+    "SELECT * FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}_raw_*` "
+    "WHERE _TABLE_SUFFIX = @run_date"
+)
+CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}`"
 
 
 @unittest.skipUnless(HAS_AIRFLOW, "requires apache-airflow + providers")
@@ -73,10 +77,11 @@ class IngestionBuilderTest(unittest.TestCase):
                          "data-platform-prod.crm.customers_raw_{{ ds_nodash }}")
         self.assertEqual(load.source_objects, ["crm/customers/dt=*/*.jsonl"])
 
-    def test_transform_injects_target_and_raw_params(self):
+    def test_transform_injects_project_dataset_table_params(self):
         transform = {t.task_id: t for t in self.builder().build().tasks}["transform"]
-        self.assertEqual(transform.params["target"], "data-platform-prod.crm.customers")
-        self.assertEqual(transform.params["raw"], "data-platform-prod.crm.customers_raw")
+        self.assertEqual(transform.params["project"], "data-platform-prod")
+        self.assertEqual(transform.params["dataset"], "crm")
+        self.assertEqual(transform.params["table"], "customers")
         self.assertEqual(transform.configuration["query"]["query"], TRANSFORM_SQL)
 
     def test_output_asset_on_end_named_after_the_config(self):

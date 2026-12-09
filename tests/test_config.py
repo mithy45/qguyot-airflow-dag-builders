@@ -34,8 +34,11 @@ def raw(**overrides):
 
 
 class IngestionConfigTest(unittest.TestCase):
-    TRANSFORM_SQL = "INSERT INTO `{{ params.target }}` SELECT * FROM `{{ params.raw }}_*`"
-    CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.target }}`"
+    TRANSFORM_SQL = (
+        "INSERT INTO `{{ params.project }}.{{ params.dataset }}.{{ params.table }}` "
+        "SELECT * FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}_raw_*`"
+    )
+    CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}`"
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

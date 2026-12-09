@@ -4,10 +4,10 @@
 
 - ``load_raw`` loads the globbed source files into the **date-sharded raw staging table**
   derived from the target (``<project>.<dataset>.<table>_raw_YYYYMMDD``).
-- ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target). The target
-  and the raw staging prefix are injected as Jinja params (``{{ params.target }}`` /
-  ``{{ params.raw }}``), so the SQL never hard-codes them and the config stays the source
-  of truth. ``@run_date`` is bound to the run's date.
+- ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target). The target's
+  ``project`` / ``dataset`` / ``table`` are injected as Jinja params, so the SQL never
+  hard-codes the destination and the config stays the source of truth. ``@run_date`` is
+  bound to the run's date.
 - ``check`` (only when ``enable_check``) asserts the result with the flow's ``check.sql``.
 
 The SQL was read once into the config, so the builder opens no file. The mother emits the
@@ -55,8 +55,12 @@ class IngestionBuilder(DagBuilder):
 
     @property
     def _sql_params(self) -> dict:
-        """What the flow's SQL can reference: the target and the raw staging prefix."""
-        return {"target": self.config.target, "raw": self.config.raw}
+        """What the flow's SQL can reference: the target's project/dataset/table. The raw
+        staging shares them — its table is ``<table>_raw``, read as ``<...>_raw_*``.
+        So transform.sql writes ``{{ params.project }}.{{ params.dataset }}.{{ params.table }}``
+        and reads ``{{ params.project }}.{{ params.dataset }}.{{ params.table }}_raw_*``."""
+        cfg = self.config
+        return {"project": cfg.project, "dataset": cfg.dataset, "table": cfg.table}
 
     # --- per-task operators ------------------------------------------------
     def make_load_raw_task(self):
@@ -73,7 +77,7 @@ class IngestionBuilder(DagBuilder):
     def make_transform_task(self):
         return BigQueryInsertJobOperator(
             task_id="transform",
-            params=self._sql_params,                          # {{ params.target }} / {{ params.raw }}
+            params=self._sql_params,                          # {{ params.project }}/{{ params.dataset }}/{{ params.table }}
             configuration={
                 "query": {
                     "query": self.config.transform_sql,       # in-memory content of transform.sql
@@ -92,7 +96,7 @@ class IngestionBuilder(DagBuilder):
     def make_check_task(self):
         return BigQueryCheckOperator(
             task_id="check",
-            params=self._sql_params,                          # {{ params.target }} usable in check.sql
+            params=self._sql_params,                          # project/dataset/table usable in check.sql
             sql=self.config.check_sql,
             use_legacy_sql=False,
         )
