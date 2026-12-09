@@ -15,8 +15,10 @@ def ingestion_block(**overrides):
         "bucket": "landing-zone",
         "glob": "crm/customers/dt=*/*.jsonl",
         "file_format": "NEWLINE_DELIMITED_JSON",
-        "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
-        "params": {"raw": "data-platform-prod.crm.customers_raw"},
+        "sql_params": {
+            "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
+            "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
+        },
     }
     block.update(overrides)
     return block
@@ -34,10 +36,13 @@ def raw(**overrides):
 
 class IngestionConfigTest(unittest.TestCase):
     TRANSFORM_SQL = (
-        "INSERT INTO `{{ params.project }}.{{ params.dataset }}.{{ params.table }}` "
-        "SELECT * FROM `{{ params.raw }}_*`"
+        "INSERT INTO `{{ params.target.project }}.{{ params.target.dataset }}.{{ params.target.table }}` "
+        "SELECT * FROM `{{ params.source.project }}.{{ params.source.dataset }}.{{ params.source.table }}`"
     )
-    CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}`"
+    CHECK_SQL = (
+        "SELECT COUNT(*) > 0 FROM "
+        "`{{ params.target.project }}.{{ params.target.dataset }}.{{ params.target.table }}`"
+    )
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -53,17 +58,13 @@ class IngestionConfigTest(unittest.TestCase):
         self.assertEqual(cfg.bucket, "landing-zone")
         self.assertEqual(cfg.glob, "crm/customers/dt=*/*.jsonl")
         self.assertEqual(cfg.file_format, "NEWLINE_DELIMITED_JSON")
-        self.assertEqual(cfg.project, "data-platform-prod")
-        self.assertEqual(cfg.dataset, "crm")
-        self.assertEqual(cfg.table, "customers")
 
-    def test_target_is_derived(self):
+    def test_sql_params_are_passed_through_verbatim(self):
         cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
-        self.assertEqual(cfg.target, "data-platform-prod.crm.customers")
-
-    def test_params_are_passed_through_verbatim(self):
-        cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
-        self.assertEqual(cfg.params, {"raw": "data-platform-prod.crm.customers_raw"})
+        self.assertEqual(cfg.sql_params, {
+            "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
+            "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
+        })
 
     def test_transform_sql_is_read_once_into_memory(self):
         cfg = IngestionConfig.from_dict(raw(), base_dir=self.base)
@@ -71,19 +72,22 @@ class IngestionConfigTest(unittest.TestCase):
         Path(self.base, "transform.sql").unlink()
         self.assertEqual(cfg.transform_sql, self.TRANSFORM_SQL)
 
-    def test_missing_table_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "table"):
-            IngestionConfig.from_dict(raw(ingestion=ingestion_block(
-                target={"project": "data-platform-prod", "dataset": "crm", "table": ""}
-            )), base_dir=self.base)
+    def test_missing_target_table_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "sql_params.target"):
+            IngestionConfig.from_dict(raw(ingestion=ingestion_block(sql_params={
+                "target": {"project": "data-platform-prod", "dataset": "crm", "table": ""},
+                "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
+            })), base_dir=self.base)
+
+    def test_missing_source_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "sql_params.source"):
+            IngestionConfig.from_dict(raw(ingestion=ingestion_block(sql_params={
+                "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
+            })), base_dir=self.base)
 
     def test_missing_bucket_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "bucket"):
             IngestionConfig.from_dict(raw(ingestion=ingestion_block(bucket="")), base_dir=self.base)
-
-    def test_missing_raw_param_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "params.raw"):
-            IngestionConfig.from_dict(raw(ingestion=ingestion_block(params={})), base_dir=self.base)
 
     def test_missing_name_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "'name'"):
@@ -116,11 +120,12 @@ class IngestionConfigTest(unittest.TestCase):
         self.assertEqual(IngestionConfig.validate(raw(), base_dir=self.base), [])
 
     def test_validate_returns_errors_for_a_bad_flow(self):
-        errors = IngestionConfig.validate(raw(ingestion=ingestion_block(
-            target={"project": "data-platform-prod", "dataset": "crm", "table": ""}
-        )), base_dir=self.base)
+        errors = IngestionConfig.validate(raw(ingestion=ingestion_block(sql_params={
+            "target": {"project": "data-platform-prod", "dataset": "crm", "table": ""},
+            "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
+        })), base_dir=self.base)
         self.assertTrue(errors)
-        self.assertIn("table", errors[0])
+        self.assertIn("sql_params.target", errors[0])
 
 
 if __name__ == "__main__":

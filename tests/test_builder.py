@@ -19,11 +19,14 @@ except Exception:
 
 PARSING_TASK_ENV = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
 TRANSFORM_SQL = (
-    "INSERT INTO `{{ params.project }}.{{ params.dataset }}.{{ params.table }}` "
-    "SELECT * FROM `{{ params.raw }}_*` "
+    "INSERT INTO `{{ params.target.project }}.{{ params.target.dataset }}.{{ params.target.table }}` "
+    "SELECT * FROM `{{ params.source.project }}.{{ params.source.dataset }}.{{ params.source.table }}` "
     "WHERE _TABLE_SUFFIX = @run_date"
 )
-CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}`"
+CHECK_SQL = (
+    "SELECT COUNT(*) > 0 FROM "
+    "`{{ params.target.project }}.{{ params.target.dataset }}.{{ params.target.table }}`"
+)
 
 
 @unittest.skipUnless(HAS_AIRFLOW, "requires apache-airflow + providers")
@@ -42,8 +45,10 @@ class IngestionBuilderTest(unittest.TestCase):
             "bucket": "landing-zone",
             "glob": "crm/customers/dt=*/*.jsonl",
             "file_format": "NEWLINE_DELIMITED_JSON",
-            "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
-            "params": {"raw": "data-platform-prod.crm.customers_raw"},
+            "sql_params": {
+                "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
+                "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
+            },
         }
         ingestion.update(ingestion_overrides)
         return IngestionBuilder(IngestionConfig.from_dict({
@@ -76,12 +81,12 @@ class IngestionBuilderTest(unittest.TestCase):
                          "data-platform-prod.crm.customers_raw_{{ ds_nodash }}")
         self.assertEqual(load.source_objects, ["crm/customers/dt=*/*.jsonl"])
 
-    def test_transform_injects_project_dataset_table_and_raw_params(self):
+    def test_transform_injects_target_and_source_params(self):
         transform = {t.task_id: t for t in self.builder().build().tasks}["transform"]
-        self.assertEqual(transform.params["project"], "data-platform-prod")
-        self.assertEqual(transform.params["dataset"], "crm")
-        self.assertEqual(transform.params["table"], "customers")
-        self.assertEqual(transform.params["raw"], "data-platform-prod.crm.customers_raw")
+        self.assertEqual(transform.params["target"],
+                          {"project": "data-platform-prod", "dataset": "crm", "table": "customers"})
+        self.assertEqual(transform.params["source"],
+                          {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"})
         self.assertEqual(transform.configuration["query"]["query"], TRANSFORM_SQL)
 
     def test_from_json_renders_env_before_parsing(self):
@@ -90,13 +95,15 @@ class IngestionBuilderTest(unittest.TestCase):
             "ingestion": {
                 "bucket": "landing-zone",
                 "glob": "crm/customers/dt=*/*.jsonl",
-                "target": {"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers"},
-                "params": {"raw": "data-platform-{{ env }}.crm.customers_raw"}
+                "sql_params": {
+                    "target": {"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers"},
+                    "source": {"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers_raw_*"}
+                }
             }
         }"""
         cfg = IngestionConfig.from_json(text, base_dir=self.base)
-        self.assertEqual(cfg.project, "data-platform-dev")
-        self.assertEqual(cfg.params["raw"], "data-platform-dev.crm.customers_raw")
+        self.assertEqual(cfg.sql_params["target"]["project"], "data-platform-dev")
+        self.assertEqual(cfg.sql_params["source"]["project"], "data-platform-dev")
 
     def test_output_asset_on_end_named_after_the_config(self):
         b = self.builder()

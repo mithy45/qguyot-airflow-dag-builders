@@ -3,12 +3,12 @@
     load_raw -> transform -> [check]
 
 - ``load_raw`` loads the globbed source files into the raw table the flow names itself in
-  ``params.raw`` (nothing derived — ``load_raw``'s own destination is
-  ``<params.raw>_{{ ds_nodash }}``).
-- ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target). The target's
-  ``project`` / ``dataset`` / ``table`` plus whatever the flow put in ``params`` (including
-  ``raw``) are injected as Jinja params, so the SQL never hard-codes the destination —
-  flow.json stays the sole source of truth. ``@run_date`` is bound to the run's date.
+  ``sql_params.source`` (nothing derived — ``load_raw``'s own destination swaps ``source``'s
+  trailing ``*`` for the run's date: ``<source minus "*">{{ ds_nodash }}``).
+- ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target). The flow's
+  whole ``sql_params`` dict (``target`` and ``source``, each ``{project, dataset, table}``)
+  is injected verbatim as Jinja params, so the SQL never hard-codes either table — flow.json
+  stays the sole source of truth. ``@run_date`` is bound to the run's date.
 - ``check`` (only when ``enable_check``) asserts the result with the flow's ``check.sql``.
 
 The SQL was read once into the config, so the builder opens no file. The mother emits the
@@ -54,32 +54,26 @@ class IngestionBuilder(DagBuilder):
             deps.append(("transform", "check"))
         return deps
 
-    @property
-    def _sql_params(self) -> dict:
-        """What the flow's SQL can reference: ``project`` / ``dataset`` / ``table`` — the
-        target, for the INSERT INTO destination — plus whatever the flow put in its own
-        ``params`` dict (e.g. ``raw``, the raw staging source for the FROM clause). The
-        config never derives any of it: flow.json is the only source of truth."""
-        cfg = self.config
-        return {"project": cfg.project, "dataset": cfg.dataset, "table": cfg.table, **cfg.params}
-
     # --- per-task operators ------------------------------------------------
     def make_load_raw_task(self):
         cfg = self.config
+        source = cfg.sql_params["source"]
+        # the flow names its own raw table in sql_params.source — nothing derived except
+        # swapping its trailing wildcard for the run's date.
+        dated_table = source["table"].rstrip("*") + "{{ ds_nodash }}"
         return GCSToBigQueryOperator(
             task_id="load_raw",
             bucket=cfg.bucket,
             source_objects=[cfg.glob],                        # a glob, matched natively
             source_format=cfg.file_format,
-            # the flow names its own raw table in params.raw — nothing derived here
-            destination_project_dataset_table=f"{cfg.params['raw']}_{{{{ ds_nodash }}}}",
+            destination_project_dataset_table=f"{source['project']}.{source['dataset']}.{dated_table}",
             write_disposition="WRITE_TRUNCATE",
         )
 
     def make_transform_task(self):
         return BigQueryInsertJobOperator(
             task_id="transform",
-            params=self._sql_params,                          # {{ params.project }}/{{ params.dataset }}/{{ params.table }}
+            params=self.config.sql_params,                    # {{ params.target.* }} / {{ params.source.* }}
             configuration={
                 "query": {
                     "query": self.config.transform_sql,       # in-memory content of transform.sql
@@ -98,7 +92,7 @@ class IngestionBuilder(DagBuilder):
     def make_check_task(self):
         return BigQueryCheckOperator(
             task_id="check",
-            params=self._sql_params,                          # project/dataset/table usable in check.sql
+            params=self.config.sql_params,                    # target/source usable in check.sql
             sql=self.config.check_sql,
             use_legacy_sql=False,
         )
