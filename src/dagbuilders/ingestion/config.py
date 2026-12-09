@@ -7,9 +7,10 @@ target), optionally followed by a **quality check**.
 The target table is structured — ``project`` + ``dataset`` + ``table`` — and the builder
 injects those as Jinja params, so the config is the single source of truth for the
 destination; ``transform.sql`` doesn't hard-code it (it writes
-``{{ params.project }}.{{ params.dataset }}.{{ params.table }}`` and reads the raw staging
-``...{{ params.table }}_raw_*``). The raw staging table is derived as
-``<project>.<dataset>.<table>_raw`` (date-sharded).
+``{{ params.project }}.{{ params.dataset }}.{{ params.table }}``). The raw staging table is
+derived as ``<project>.<dataset>.<table>_raw`` (date-sharded); the builder also injects its
+fully-resolved, wildcarded form as ``{{ params.raw }}``, so ``transform.sql`` doesn't
+construct the ``_raw_*`` suffix itself either — only flow.json names the exact table.
 
 The SQL lives in the flow's own files (``transform.sql``, and ``check.sql`` when the check
 is enabled), read **once** here and held in memory.

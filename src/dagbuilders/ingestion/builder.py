@@ -5,9 +5,10 @@
 - ``load_raw`` loads the globbed source files into the **date-sharded raw staging table**
   derived from the target (``<project>.<dataset>.<table>_raw_YYYYMMDD``).
 - ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target). The target's
-  ``project`` / ``dataset`` / ``table`` are injected as Jinja params, so the SQL never
-  hard-codes the destination and the config stays the source of truth. ``@run_date`` is
-  bound to the run's date.
+  ``project`` / ``dataset`` / ``table`` and the fully-resolved, wildcarded raw source
+  (``raw``) are injected as Jinja params, so the SQL never hard-codes the destination or
+  the date-sharded suffix — flow.json (via the config) stays the sole source of truth.
+  ``@run_date`` is bound to the run's date.
 - ``check`` (only when ``enable_check``) asserts the result with the flow's ``check.sql``.
 
 The SQL was read once into the config, so the builder opens no file. The mother emits the
@@ -55,12 +56,19 @@ class IngestionBuilder(DagBuilder):
 
     @property
     def _sql_params(self) -> dict:
-        """What the flow's SQL can reference: the target's project/dataset/table. The raw
-        staging shares them — its table is ``<table>_raw``, read as ``<...>_raw_*``.
-        So transform.sql writes ``{{ params.project }}.{{ params.dataset }}.{{ params.table }}``
-        and reads ``{{ params.project }}.{{ params.dataset }}.{{ params.table }}_raw_*``."""
+        """What the flow's SQL can reference:
+        - ``project`` / ``dataset`` / ``table`` — the target, for the INSERT INTO destination.
+        - ``raw`` — the fully-resolved, wildcarded raw staging source
+          (``<project>.<dataset>.<table>_raw_*``), so transform.sql never constructs the
+          date-sharded suffix itself: flow.json (via the config) is the only source of truth
+          for the exact table name."""
         cfg = self.config
-        return {"project": cfg.project, "dataset": cfg.dataset, "table": cfg.table}
+        return {
+            "project": cfg.project,
+            "dataset": cfg.dataset,
+            "table": cfg.table,
+            "raw": f"{cfg.raw}_*",
+        }
 
     # --- per-task operators ------------------------------------------------
     def make_load_raw_task(self):

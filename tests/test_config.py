@@ -36,7 +36,7 @@ def raw(**overrides):
 class IngestionConfigTest(unittest.TestCase):
     TRANSFORM_SQL = (
         "INSERT INTO `{{ params.project }}.{{ params.dataset }}.{{ params.table }}` "
-        "SELECT * FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}_raw_*`"
+        "SELECT * FROM `{{ params.raw }}`"
     )
     CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}`"
 
