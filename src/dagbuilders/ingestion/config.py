@@ -1,23 +1,24 @@
 """Configuration for an ingestion flow — validates what ingestion needs.
 
-The ingestion contract: read globbed files from a ``bucket``, load them **raw into a
-date-sharded staging table** derived from the target, then **transform** (INSERT INTO the
-target), optionally followed by a **quality check**.
+The ingestion contract: read globbed files from a ``bucket``, load them **raw**, then
+**transform** (INSERT INTO the target), optionally followed by a **quality check**.
 
-The target table is structured — ``project`` + ``dataset`` + ``table`` — and the builder
-injects those as Jinja params, so the config is the single source of truth for the
-destination; ``transform.sql`` doesn't hard-code it (it writes
-``{{ params.project }}.{{ params.dataset }}.{{ params.table }}``). The raw staging table is
-derived as ``<project>.<dataset>.<table>_raw`` (date-sharded); the builder also injects its
-fully-resolved, wildcarded form as ``{{ params.raw }}``, so ``transform.sql`` doesn't
-construct the ``_raw_*`` suffix itself either — only flow.json names the exact table.
+The target table is structured — ``target: {project, dataset, table}`` in flow.json — and
+the builder injects those three as Jinja params, so ``transform.sql`` never hard-codes the
+destination (it writes ``{{ params.project }}.{{ params.dataset }}.{{ params.table }}``).
+
+There is **no automatic raw-staging table anymore**: the platform doesn't derive or guess
+it. The developer names it themselves in flow.json's free-form ``params`` dict (e.g.
+``{"raw": "data-platform-prod.crm.customers_raw_*"}``) — whatever's in there is injected
+as-is into the SQL's Jinja params (``{{ params.raw }}``), and ``load_raw``'s own destination
+reads it back the same way. flow.json is the only place the exact name lives.
 
 The SQL lives in the flow's own files (``transform.sql``, and ``check.sql`` when the check
 is enabled), read **once** here and held in memory.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dagbuilders.config import DagConfig
@@ -28,9 +29,13 @@ class IngestionConfig(DagConfig):
     bucket: str = ""               # source GCS bucket
     glob: str = ""                 # a glob (wildcards) — GCS/BigQuery match it natively
     file_format: str = "CSV"
-    project: str = ""              # BigQuery project of the target (and the raw staging)
-    dataset: str = ""              # target dataset
-    table: str = ""                # target table
+    project: str = ""              # target.project
+    dataset: str = ""              # target.dataset
+    table: str = ""                # target.table
+    # Free-form, developer-owned: whatever's here is injected as Jinja params into the SQL
+    # (on top of project/dataset/table). This is where a flow names its own raw staging
+    # table, e.g. {"raw": "data-platform-prod.crm.customers_raw_*"} — nothing is derived.
+    params: dict = field(default_factory=dict)
     enable_check: bool = False
     # Read once from the flow folder, kept in memory — the builder opens no file at build time.
     transform_sql: str | None = None   # from transform.sql (required)
@@ -41,12 +46,6 @@ class IngestionConfig(DagConfig):
         """Fully-qualified target table: ``project.dataset.table``."""
         return f"{self.project}.{self.dataset}.{self.table}"
 
-    @property
-    def raw(self) -> str:
-        """Base of the date-sharded raw staging table: ``project.dataset.table_raw``.
-        The load lands in ``<raw>_<YYYYMMDD>``; the transform reads ``<raw>_*``."""
-        return f"{self.project}.{self.dataset}.{self.table}_raw"
-
     def __post_init__(self) -> None:
         super().__post_init__()
         missing = [
@@ -56,6 +55,11 @@ class IngestionConfig(DagConfig):
         if missing:
             raise ValueError(
                 "config error: " + ", ".join(f"'{k}'" for k in missing) + " required for an ingestion flow"
+            )
+        if not self.params.get("raw"):
+            raise ValueError(
+                "config error: 'params.raw' is required — the flow must name its own "
+                "raw staging table, nothing is derived automatically"
             )
         if not self.transform_sql:
             raise ValueError(
@@ -74,6 +78,7 @@ class IngestionConfig(DagConfig):
         is enabled); their content is stored on the config and nothing reads them again.
         """
         ingestion = data.get("ingestion", {}) or {}
+        target = ingestion.get("target", {}) or {}
         enable_check = bool(ingestion.get("enable_check", False))
 
         def read_sql(filename: str) -> str:
@@ -92,9 +97,10 @@ class IngestionConfig(DagConfig):
             bucket=ingestion.get("bucket", ""),
             glob=ingestion.get("glob", ""),
             file_format=ingestion.get("file_format", "CSV"),
-            project=ingestion.get("project", ""),
-            dataset=ingestion.get("dataset", ""),
-            table=ingestion.get("table", ""),
+            project=target.get("project", ""),
+            dataset=target.get("dataset", ""),
+            table=target.get("table", ""),
+            params=dict(ingestion.get("params", {}) or {}),
             enable_check=enable_check,
             transform_sql=transform_sql,
             check_sql=check_sql,

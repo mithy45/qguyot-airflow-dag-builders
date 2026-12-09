@@ -2,13 +2,13 @@
 
     load_raw -> transform -> [check]
 
-- ``load_raw`` loads the globbed source files into the **date-sharded raw staging table**
-  derived from the target (``<project>.<dataset>.<table>_raw_YYYYMMDD``).
+- ``load_raw`` loads the globbed source files into the raw table the flow names itself in
+  ``params.raw`` (nothing derived — ``load_raw``'s own destination is
+  ``<params.raw>_{{ ds_nodash }}``).
 - ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the target). The target's
-  ``project`` / ``dataset`` / ``table`` and the fully-resolved, wildcarded raw source
-  (``raw``) are injected as Jinja params, so the SQL never hard-codes the destination or
-  the date-sharded suffix — flow.json (via the config) stays the sole source of truth.
-  ``@run_date`` is bound to the run's date.
+  ``project`` / ``dataset`` / ``table`` plus whatever the flow put in ``params`` (including
+  ``raw``) are injected as Jinja params, so the SQL never hard-codes the destination —
+  flow.json stays the sole source of truth. ``@run_date`` is bound to the run's date.
 - ``check`` (only when ``enable_check``) asserts the result with the flow's ``check.sql``.
 
 The SQL was read once into the config, so the builder opens no file. The mother emits the
@@ -56,19 +56,12 @@ class IngestionBuilder(DagBuilder):
 
     @property
     def _sql_params(self) -> dict:
-        """What the flow's SQL can reference:
-        - ``project`` / ``dataset`` / ``table`` — the target, for the INSERT INTO destination.
-        - ``raw`` — the fully-resolved, wildcarded raw staging source
-          (``<project>.<dataset>.<table>_raw_*``), so transform.sql never constructs the
-          date-sharded suffix itself: flow.json (via the config) is the only source of truth
-          for the exact table name."""
+        """What the flow's SQL can reference: ``project`` / ``dataset`` / ``table`` — the
+        target, for the INSERT INTO destination — plus whatever the flow put in its own
+        ``params`` dict (e.g. ``raw``, the raw staging source for the FROM clause). The
+        config never derives any of it: flow.json is the only source of truth."""
         cfg = self.config
-        return {
-            "project": cfg.project,
-            "dataset": cfg.dataset,
-            "table": cfg.table,
-            "raw": f"{cfg.raw}_*",
-        }
+        return {"project": cfg.project, "dataset": cfg.dataset, "table": cfg.table, **cfg.params}
 
     # --- per-task operators ------------------------------------------------
     def make_load_raw_task(self):
@@ -78,7 +71,8 @@ class IngestionBuilder(DagBuilder):
             bucket=cfg.bucket,
             source_objects=[cfg.glob],                        # a glob, matched natively
             source_format=cfg.file_format,
-            destination_project_dataset_table=f"{cfg.raw}_{{{{ ds_nodash }}}}",  # date-sharded staging
+            # the flow names its own raw table in params.raw — nothing derived here
+            destination_project_dataset_table=f"{cfg.params['raw']}_{{{{ ds_nodash }}}}",
             write_disposition="WRITE_TRUNCATE",
         )
 

@@ -20,7 +20,7 @@ except Exception:
 PARSING_TASK_ENV = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
 TRANSFORM_SQL = (
     "INSERT INTO `{{ params.project }}.{{ params.dataset }}.{{ params.table }}` "
-    "SELECT * FROM `{{ params.raw }}` "
+    "SELECT * FROM `{{ params.raw }}_*` "
     "WHERE _TABLE_SUFFIX = @run_date"
 )
 CHECK_SQL = "SELECT COUNT(*) > 0 FROM `{{ params.project }}.{{ params.dataset }}.{{ params.table }}`"
@@ -42,9 +42,8 @@ class IngestionBuilderTest(unittest.TestCase):
             "bucket": "landing-zone",
             "glob": "crm/customers/dt=*/*.jsonl",
             "file_format": "NEWLINE_DELIMITED_JSON",
-            "project": "data-platform-prod",
-            "dataset": "crm",
-            "table": "customers",
+            "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
+            "params": {"raw": "data-platform-prod.crm.customers_raw"},
         }
         ingestion.update(ingestion_overrides)
         return IngestionBuilder(IngestionConfig.from_dict({
@@ -82,8 +81,22 @@ class IngestionBuilderTest(unittest.TestCase):
         self.assertEqual(transform.params["project"], "data-platform-prod")
         self.assertEqual(transform.params["dataset"], "crm")
         self.assertEqual(transform.params["table"], "customers")
-        self.assertEqual(transform.params["raw"], "data-platform-prod.crm.customers_raw_*")
+        self.assertEqual(transform.params["raw"], "data-platform-prod.crm.customers_raw")
         self.assertEqual(transform.configuration["query"]["query"], TRANSFORM_SQL)
+
+    def test_from_json_renders_env_before_parsing(self):
+        text = """{
+            "name": "customers_daily_ingest",
+            "ingestion": {
+                "bucket": "landing-zone",
+                "glob": "crm/customers/dt=*/*.jsonl",
+                "target": {"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers"},
+                "params": {"raw": "data-platform-{{ env }}.crm.customers_raw"}
+            }
+        }"""
+        cfg = IngestionConfig.from_json(text, base_dir=self.base)
+        self.assertEqual(cfg.project, "data-platform-dev")
+        self.assertEqual(cfg.params["raw"], "data-platform-dev.crm.customers_raw")
 
     def test_output_asset_on_end_named_after_the_config(self):
         b = self.builder()

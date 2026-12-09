@@ -37,6 +37,21 @@ class DagConfig:
             raise ValueError("config error: 'name' is required")
 
     @classmethod
+    def from_json(cls, text: str, base_dir=None, env: str = "dev") -> "DagConfig":
+        """Render flow.json as a Jinja template, then build the config from it.
+
+        Lets a flow reference ``{{ env }}`` in flow.json itself (e.g. in its target
+        project). No per-environment wiring yet — ``env`` always resolves to ``"dev"``;
+        picking the real environment is future work.
+        """
+        import json
+
+        from jinja2 import Template
+
+        data = json.loads(Template(text).render(env=env))
+        return cls.from_dict(data, base_dir=base_dir)
+
+    @classmethod
     def validate(cls, data: dict, base_dir=None) -> list[str]:
         """Return a flow's validation errors (empty list if valid).
 
