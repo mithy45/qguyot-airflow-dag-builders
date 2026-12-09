@@ -17,7 +17,8 @@ separate concerns::
   each run — the builder appends the run's date itself (``<table>_{{ ds_nodash }}``), so
   ``table`` here is the raw staging's *base* name, no wildcard.
 - ``sql_params`` is kept **as a single dict** and injected into the SQL tasks verbatim — the
-  builder doesn't pick it apart. ``transform.sql`` writes
+  builder doesn't pick it apart, and **nothing about its shape is validated here**: it's the
+  flow's SQL and the flow's problem if it's wrong. ``transform.sql`` writes
   ``{{ params.target.project }}.{{ params.target.dataset }}.{{ params.target.table }}`` and
   reads ``{{ params.source.project }}.{{ params.source.dataset }}.{{ params.source.table }}``.
   Nothing is derived: ``source.table`` already carries the wildcard pattern
@@ -60,12 +61,8 @@ class IngestionConfig(DagConfig):
             )
         if not all(self.target.get(f) for f in ("project", "dataset", "table")):
             raise ValueError("config error: 'target' needs 'project', 'dataset' and 'table'")
-        for key in ("target", "source"):
-            block = self.sql_params.get(key) or {}
-            if not all(block.get(f) for f in ("project", "dataset", "table")):
-                raise ValueError(
-                    f"config error: 'sql_params.{key}' needs 'project', 'dataset' and 'table'"
-                )
+        # sql_params itself is not validated — it's injected into the SQL as-is, and
+        # whatever the flow gets wrong there is the flow's problem, not the config's.
         if not self.transform_sql:
             raise ValueError(
                 "config error: transform.sql content is missing "

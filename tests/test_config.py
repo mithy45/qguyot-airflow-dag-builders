@@ -84,18 +84,13 @@ class IngestionConfigTest(unittest.TestCase):
         Path(self.base, "transform.sql").unlink()
         self.assertEqual(cfg.transform_sql, self.TRANSFORM_SQL)
 
-    def test_missing_target_table_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "sql_params.target"):
-            IngestionConfig.from_dict(raw(ingestion=ingestion_block(sql_params={
-                "target": {"project": "data-platform-prod", "dataset": "crm", "table": ""},
-                "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
-            })), base_dir=self.base)
-
-    def test_missing_source_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "sql_params.source"):
-            IngestionConfig.from_dict(raw(ingestion=ingestion_block(sql_params={
-                "target": {"project": "data-platform-prod", "dataset": "crm", "table": "customers"},
-            })), base_dir=self.base)
+    def test_sql_params_is_not_validated(self):
+        # Wrong/incomplete sql_params is the flow's problem, not the config's — it's
+        # injected into the SQL as-is, no shape is enforced here.
+        cfg = IngestionConfig.from_dict(raw(ingestion=ingestion_block(sql_params={
+            "target": {"project": "data-platform-prod"},
+        })), base_dir=self.base)
+        self.assertEqual(cfg.sql_params, {"target": {"project": "data-platform-prod"}})
 
     def test_missing_bucket_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "bucket"):
@@ -132,12 +127,11 @@ class IngestionConfigTest(unittest.TestCase):
         self.assertEqual(IngestionConfig.validate(raw(), base_dir=self.base), [])
 
     def test_validate_returns_errors_for_a_bad_flow(self):
-        errors = IngestionConfig.validate(raw(ingestion=ingestion_block(sql_params={
-            "target": {"project": "data-platform-prod", "dataset": "crm", "table": ""},
-            "source": {"project": "data-platform-prod", "dataset": "crm", "table": "customers_raw_*"},
-        })), base_dir=self.base)
+        errors = IngestionConfig.validate(raw(ingestion=ingestion_block(
+            target={"project": "data-platform-prod", "dataset": "crm", "table": ""}
+        )), base_dir=self.base)
         self.assertTrue(errors)
-        self.assertIn("sql_params.target", errors[0])
+        self.assertIn("'target' needs", errors[0])
 
 
 if __name__ == "__main__":
