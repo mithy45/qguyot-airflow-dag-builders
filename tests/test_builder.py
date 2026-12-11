@@ -77,10 +77,35 @@ class IngestionBuilderTest(unittest.TestCase):
         self.assertNotIn("end", tasks["transform"].downstream_task_ids)
 
     def test_load_raw_targets_the_date_sharded_raw_staging(self):
+        from dagbuilders.ingestion.builder import _RUN_DATE
         load = {t.task_id: t for t in self.builder().build().tasks}["load_raw"]
         self.assertEqual(load.destination_project_dataset_table,
-                         "data-platform-prod.crm.customers_raw_{{ ds_nodash }}")
+                         f"data-platform-prod.crm.customers_raw_{_RUN_DATE}")
         self.assertEqual(load.source_objects, ["crm/customers/dt=*/*.jsonl"])
+
+    def test_transform_binds_the_run_date_query_parameter(self):
+        from dagbuilders.ingestion.builder import _RUN_DATE
+        transform = {t.task_id: t for t in self.builder().build().tasks}["transform"]
+        qp = transform.configuration["query"]["queryParameters"][0]
+        self.assertEqual(qp["name"], "run_date")
+        self.assertEqual(qp["parameterValue"]["value"], _RUN_DATE)
+
+    def test_run_date_renders_without_a_logical_date(self):
+        """Asset-triggered runs have no logical_date (so no ds_nodash): _RUN_DATE must still
+        render a YYYYMMDD date from the DagRun — data_interval_end, else run_after."""
+        import pendulum
+        from dagbuilders.ingestion.builder import _RUN_DATE
+        template = self.builder()._dag.get_template_env().from_string(_RUN_DATE)
+
+        class _AssetRun:            # no data interval, as for an asset-triggered run
+            data_interval_end = None
+            run_after = pendulum.datetime(2026, 12, 11, tz="UTC")
+        self.assertEqual(template.render(dag_run=_AssetRun()), "20261211")
+
+        class _CronRun:             # data interval present -> it wins
+            data_interval_end = pendulum.datetime(2026, 1, 2, tz="UTC")
+            run_after = pendulum.datetime(2026, 12, 11, tz="UTC")
+        self.assertEqual(template.render(dag_run=_CronRun()), "20260102")
 
     def test_transform_injects_target_and_source_params(self):
         transform = {t.task_id: t for t in self.builder().build().tasks}["transform"]

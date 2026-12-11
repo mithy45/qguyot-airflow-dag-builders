@@ -4,13 +4,18 @@
 
 - ``load_raw`` loads the globbed source files into the flow's own ``target`` (the config's
   top-level ``target``, not ``sql_params``) — the builder only appends the run's date to it
-  (``<target.table>_{{ ds_nodash }}``).
+  (``<target.table>_<run date>``, see ``_RUN_DATE``).
 - ``transform`` runs the flow's ``transform.sql`` (an INSERT INTO the SQL target). The
   flow's whole ``sql_params`` dict (``target`` and ``source``, each
   ``{project, dataset, table}``) is injected verbatim as Jinja params, so the SQL never
   hard-codes either table — flow.json stays the sole source of truth. ``@run_date`` is
   bound to the run's date.
 - ``check`` (only when ``enable_check``) asserts the result with the flow's ``check.sql``.
+
+``_RUN_DATE`` is the YYYYMMDD run date used both for sharding (load_raw's destination) and
+for the ``@run_date`` binding. It is taken from the DagRun (``data_interval_end``, else
+``run_after``), **not** from ``logical_date``/``ds_nodash``: an asset-triggered flow (one with
+``input_assets``) has no logical date in Airflow 3, so ``ds_nodash`` would be undefined there.
 
 The SQL was read once into the config, so the builder opens no file. The mother emits the
 single output Asset on ``end``.
@@ -24,6 +29,8 @@ from airflow.providers.google.cloud.operators.bigquery import (
 )
 
 from dagbuilders.builder import DagBuilder
+
+_RUN_DATE = "{{ (dag_run.data_interval_end or dag_run.run_after) | ds_nodash }}"
 
 
 class IngestionBuilder(DagBuilder):
@@ -57,8 +64,8 @@ class IngestionBuilder(DagBuilder):
 
     def make_load_raw_task(self):
         """Load the globbed source into the flow's own target table, to which the run's date
-        is appended (``<table>_{{ ds_nodash }}``). ``autodetect`` is forced on because the raw
-        staging has no declared schema and the operator's own default is off."""
+        is appended (``<table>_<run date>``, see ``_RUN_DATE``). ``autodetect`` is forced on
+        because the raw staging has no declared schema and the operator's own default is off."""
         cfg = self.config
         target = cfg.target
         return GCSToBigQueryOperator(
@@ -66,7 +73,7 @@ class IngestionBuilder(DagBuilder):
             bucket=cfg.bucket,
             source_objects=[cfg.glob],
             source_format=cfg.file_format,
-            destination_project_dataset_table=f"{target['project']}.{target['dataset']}.{target['table']}_{{{{ ds_nodash }}}}",
+            destination_project_dataset_table=f"{target['project']}.{target['dataset']}.{target['table']}_{_RUN_DATE}",
             write_disposition="WRITE_TRUNCATE",
             autodetect=True,
         )
@@ -85,7 +92,7 @@ class IngestionBuilder(DagBuilder):
                         {
                             "name": "run_date",
                             "parameterType": {"type": "STRING"},
-                            "parameterValue": {"value": "{{ ds_nodash }}"},
+                            "parameterValue": {"value": _RUN_DATE},
                         }
                     ],
                 }
@@ -94,8 +101,8 @@ class IngestionBuilder(DagBuilder):
 
     def make_check_task(self):
         """Assert the result with the flow's check.sql. Unlike transform, check does not bind
-        ``@run_date`` — a check.sql needing the run date must template it from the context
-        (``{{ ds_nodash }}``)."""
+        ``@run_date`` — a check.sql needing the run date must template it itself (e.g. the
+        same ``dag_run``-based expression as ``_RUN_DATE``)."""
         return BigQueryCheckOperator(
             task_id="check",
             params=self.config.sql_params,
