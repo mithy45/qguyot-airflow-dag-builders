@@ -142,6 +142,21 @@ class IngestionBuilderTest(unittest.TestCase):
         b = self.builder()
         self.assertIs(b.build(), b._dag)
 
+    def test_schedule_uses_cron_without_input_assets(self):
+        self.assertEqual(self.builder()._schedule(), "0 5 * * *")
+
+    def test_schedule_uses_assets_when_declared(self):
+        schedule = self.builder(input_assets=["orders_daily_ingest"])._schedule()
+        self.assertEqual([a.name for a in schedule], ["orders_daily_ingest"])
+
+    def test_start_has_no_inlets_without_input_assets(self):
+        start = {t.task_id: t for t in self.builder().build().tasks}["start"]
+        self.assertEqual(list(start.inlets), [])
+
+    def test_load_raw_autodetects_schema(self):
+        load = {t.task_id: t for t in self.builder().build().tasks}["load_raw"]
+        self.assertTrue(load.autodetect)
+
 
 if __name__ == "__main__":
     unittest.main()

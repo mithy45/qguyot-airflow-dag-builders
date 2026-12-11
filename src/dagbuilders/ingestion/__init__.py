@@ -4,8 +4,8 @@ __all__ = ["IngestionConfig", "IngestionBuilder"]
 
 
 def __getattr__(name):
-    # The builder imports Airflow; expose it lazily so importing the config
-    # dataclass works without an Airflow runtime installed.
+    """Expose the builder lazily — it imports Airflow, so importing the config
+    dataclass works without an Airflow runtime installed."""
     if name == "IngestionBuilder":
         from dagbuilders.ingestion.builder import IngestionBuilder
 

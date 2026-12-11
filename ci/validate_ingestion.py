@@ -2,9 +2,10 @@
 """Server side of the cross-repo validation request.
 
 A caller (e.g. the central CI/CD) sends a flow's config and its SQL; this validates them
-with the library's own ``IngestionConfig.validate`` — the single source of truth — and
-returns the errors. Inputs come as environment variables so it is easy to call from a
-reusable workflow:
+with the library's own ``IngestionConfig.validate_json`` — the single source of truth — and
+returns the errors. ``validate_json`` renders the flow.json template (``{{ env }}``) first,
+exactly like the runtime ``from_json``, so CI validates the same object Composer builds.
+Inputs come as environment variables so it is easy to call from a reusable workflow:
 
     CONFIG_JSON    the flow.json content (JSON string)
     TRANSFORM_SQL  the transform.sql content (optional)
@@ -15,7 +16,6 @@ exits non-zero if the config is invalid.
 """
 from __future__ import annotations
 
-import json
 import os
 import pathlib
 import sys
@@ -27,16 +27,19 @@ from dagbuilders import IngestionConfig
 
 
 def main() -> int:
-    data = json.loads(os.environ.get("CONFIG_JSON") or "{}")
+    """Materialize the sent SQL into a temp flow dir so the library's file-based validation
+    runs unchanged, then validate_json (render {{ env }} then validate — the same path the
+    runtime from_json takes). Print the errors, write them to $GITHUB_OUTPUT, and exit
+    non-zero when the config is invalid."""
+    config_json = os.environ.get("CONFIG_JSON") or "{}"
 
-    # Materialize the sent SQL so the library's file-based validation runs unchanged.
-    flow_dir = tempfile.mkdtemp()
-    if (os.environ.get("TRANSFORM_SQL") or "").strip():
-        pathlib.Path(flow_dir, "transform.sql").write_text(os.environ["TRANSFORM_SQL"])
-    if (os.environ.get("CHECK_SQL") or "").strip():
-        pathlib.Path(flow_dir, "check.sql").write_text(os.environ["CHECK_SQL"])
+    with tempfile.TemporaryDirectory() as flow_dir:
+        if (os.environ.get("TRANSFORM_SQL") or "").strip():
+            pathlib.Path(flow_dir, "transform.sql").write_text(os.environ["TRANSFORM_SQL"])
+        if (os.environ.get("CHECK_SQL") or "").strip():
+            pathlib.Path(flow_dir, "check.sql").write_text(os.environ["CHECK_SQL"])
 
-    errors = IngestionConfig.validate(data, base_dir=flow_dir)
+        errors = IngestionConfig.validate_json(config_json, base_dir=flow_dir)
 
     if errors:
         print("Validation FAILED:")

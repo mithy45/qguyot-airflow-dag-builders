@@ -1,4 +1,5 @@
 """Config-layer tests — pure Python, no Airflow runtime needed."""
+import json
 import os
 import sys
 import tempfile
@@ -7,7 +8,13 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from dagbuilders import IngestionConfig  # noqa: E402
+from dagbuilders import DagConfig, IngestionConfig  # noqa: E402
+
+try:
+    import jinja2  # noqa: F401
+    HAS_JINJA = True
+except Exception:
+    HAS_JINJA = False
 
 
 def ingestion_block(**overrides):
@@ -85,8 +92,8 @@ class IngestionConfigTest(unittest.TestCase):
         self.assertEqual(cfg.transform_sql, self.TRANSFORM_SQL)
 
     def test_sql_params_is_not_validated(self):
-        # Wrong/incomplete sql_params is the flow's problem, not the config's — it's
-        # injected into the SQL as-is, no shape is enforced here.
+        """Wrong/incomplete sql_params is the flow's problem, not the config's — it's
+        injected into the SQL as-is, no shape is enforced here."""
         cfg = IngestionConfig.from_dict(raw(ingestion=ingestion_block(sql_params={
             "target": {"project": "data-platform-prod"},
         })), base_dir=self.base)
@@ -132,6 +139,37 @@ class IngestionConfigTest(unittest.TestCase):
         )), base_dir=self.base)
         self.assertTrue(errors)
         self.assertIn("'target' needs", errors[0])
+
+    def test_base_dagconfig_from_dict_is_abstract(self):
+        """The base class declares the contract but leaves from_dict to each kind."""
+        with self.assertRaises(NotImplementedError):
+            DagConfig.from_dict({"name": "x"})
+
+    @unittest.skipUnless(HAS_JINJA, "validate_json renders {{ env }} with jinja2")
+    def test_validate_json_renders_env_then_validates(self):
+        """{{ env }} -> "dev"; a config valid once rendered has no errors."""
+        text = json.dumps(raw(ingestion=ingestion_block(
+            target={"project": "data-platform-{{ env }}", "dataset": "crm", "table": "customers_raw"}
+        )))
+        self.assertEqual(IngestionConfig.validate_json(text, base_dir=self.base), [])
+
+    @unittest.skipUnless(HAS_JINJA, "validate_json renders {{ env }} with jinja2")
+    def test_validate_json_reports_invalid_json(self):
+        errors = IngestionConfig.validate_json("{ not json }", base_dir=self.base)
+        self.assertTrue(errors)
+        self.assertIn("invalid after templating", errors[0])
+
+    def test_validate_reports_every_error_at_once(self):
+        """Not fail-fast: a flow broken on several fronts gets all its errors in one pass,
+        not one-at-a-time."""
+        errors = IngestionConfig.validate(
+            raw(name="", ingestion=ingestion_block(bucket="", target={})), base_dir=self.base
+        )
+        joined = "\n".join(errors)
+        self.assertIn("'name'", joined)
+        self.assertIn("'bucket'", joined)
+        self.assertIn("'target' needs", joined)
+        self.assertGreaterEqual(len(errors), 3)
 
 
 if __name__ == "__main__":

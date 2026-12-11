@@ -1,0 +1,4 @@
+# Dependencies of the cross-repo validation endpoint (ci/validate_ingestion.py).
+# Only Jinja2: validate_json renders the flow.json {{ env }} template before validating,
+# exactly like the runtime from_json. Everything else the config layer needs is stdlib.
+jinja2>=3,<4

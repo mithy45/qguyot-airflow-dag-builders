@@ -24,23 +24,21 @@ from airflow.providers.google.cloud.operators.bigquery import (
 )
 
 from dagbuilders.builder import DagBuilder
-from dagbuilders.ingestion.config import IngestionConfig
 
 
 class IngestionBuilder(DagBuilder):
     kind = "ingestion"
 
-    def __init__(self, config: IngestionConfig):
-        super().__init__(config)
-
     @property
     def task_ids(self) -> list[str]:
+        """``load_raw`` then ``transform``, plus ``check`` when the flow enables it."""
         ids = ["load_raw", "transform"]
         if self.config.enable_check:
             ids.append("check")
         return ids
 
     def make_task(self, task_id: str):
+        """Dispatch a task id to its operator factory."""
         if task_id == "load_raw":
             return self.make_load_raw_task()
         if task_id == "transform":
@@ -50,32 +48,38 @@ class IngestionBuilder(DagBuilder):
         raise ValueError(f"Unknown task: {task_id}")
 
     def get_dependencies(self) -> list[tuple[str, str]]:
+        """The internal edges: ``load_raw -> transform``, plus ``transform -> check`` when
+        the check is enabled."""
         deps = [("load_raw", "transform")]
         if self.config.enable_check:
             deps.append(("transform", "check"))
         return deps
 
-    # --- per-task operators ------------------------------------------------
     def make_load_raw_task(self):
+        """Load the globbed source into the flow's own target table, to which the run's date
+        is appended (``<table>_{{ ds_nodash }}``). ``autodetect`` is forced on because the raw
+        staging has no declared schema and the operator's own default is off."""
         cfg = self.config
         target = cfg.target
         return GCSToBigQueryOperator(
             task_id="load_raw",
             bucket=cfg.bucket,
-            source_objects=[cfg.glob],                        # a glob, matched natively
+            source_objects=[cfg.glob],
             source_format=cfg.file_format,
-            # the flow's own target — only the run's date is appended here.
             destination_project_dataset_table=f"{target['project']}.{target['dataset']}.{target['table']}_{{{{ ds_nodash }}}}",
             write_disposition="WRITE_TRUNCATE",
+            autodetect=True,
         )
 
     def make_transform_task(self):
+        """Run the flow's transform.sql, injecting ``sql_params`` as Jinja params and binding
+        ``@run_date`` to the run's date."""
         return BigQueryInsertJobOperator(
             task_id="transform",
-            params=self.config.sql_params,                    # {{ params.target.* }} / {{ params.source.* }}
+            params=self.config.sql_params,
             configuration={
                 "query": {
-                    "query": self.config.transform_sql,       # in-memory content of transform.sql
+                    "query": self.config.transform_sql,
                     "useLegacySql": False,
                     "queryParameters": [
                         {
@@ -89,9 +93,12 @@ class IngestionBuilder(DagBuilder):
         )
 
     def make_check_task(self):
+        """Assert the result with the flow's check.sql. Unlike transform, check does not bind
+        ``@run_date`` — a check.sql needing the run date must template it from the context
+        (``{{ ds_nodash }}``)."""
         return BigQueryCheckOperator(
             task_id="check",
-            params=self.config.sql_params,                    # target/source usable in check.sql
+            params=self.config.sql_params,
             sql=self.config.check_sql,
             use_legacy_sql=False,
         )

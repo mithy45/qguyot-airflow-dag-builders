@@ -12,12 +12,18 @@ name: validate-ingestion
 #         config_json:   ${{ needs.prepare.outputs.config }}
 #         transform_sql: ${{ needs.prepare.outputs.transform_sql }}
 #         check_sql:     ${{ needs.prepare.outputs.check_sql }}
+#         ref:           main   # pin to the same ref as @... above to lock the rule set
 on:
   workflow_call:
     inputs:
       config_json:   { required: true,  type: string }   # the flow.json content
       transform_sql: { required: false, type: string, default: "" }
       check_sql:     { required: false, type: string, default: "" }
+      # Which version of THIS library's validation code to run. A reusable workflow has no
+      # built-in handle on its own ref, and checkout defaults to the caller's default branch,
+      # so without this the validation rules would always come from main even when a caller
+      # pins the workflow at a tag. Pass the same ref you pin the `uses:` at to stay in sync.
+      ref:           { required: false, type: string, default: "main" }
     outputs:
       errors:
         description: "Validation errors (empty when the config is valid)"
@@ -34,9 +40,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: mithy45/qguyot-airflow-dag-builders
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+      # validate_json renders the flow.json template ({{ env }}) before validating, like the
+      # runtime from_json — jinja2 is the only non-stdlib dependency the config layer needs.
+      - run: pip install -r ci/requirements.txt
       - id: run
         env:
           CONFIG_JSON: ${{ inputs.config_json }}

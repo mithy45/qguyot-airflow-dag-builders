@@ -23,6 +23,9 @@ The mother also owns **resource management**: a flow may declare a ``pool``,
 flow leaves unset keeps Airflow's default — so one greedy flow can be boxed into a small
 pool without any per-task boilerplate.
 
+``_DAG_START_DATE`` is the fixed start date shared by every DAG: with ``catchup=False`` the
+first run is simply the next schedule, so the exact value only has to predate any real run.
+
 A flow-kind subclass provides three things, and **never mentions start/end**:
 - ``task_ids`` — a property listing its tasks (may depend on the config),
 - ``make_task(task_id)`` — return the single operator for a task id,
@@ -40,13 +43,16 @@ from airflow.sdk import Asset, get_parsing_context
 
 from dagbuilders.config import DagConfig
 
+_DAG_START_DATE = (2024, 1, 1)
+
 
 class DagBuilder:
     kind: str = "base"
 
     def __init__(self, config: DagConfig):
+        """Store the config and instantiate the DAG exactly once (``self._dag``)."""
         self.config = config
-        self._dag = self._init_dag()  # the DAG is instantiated exactly once
+        self._dag = self._init_dag()
 
     @property
     def output_asset(self) -> Asset:
@@ -83,16 +89,17 @@ class DagBuilder:
         return args
 
     def _init_dag(self) -> DAG:
+        """Build the DAG object. DAG-level limits (``max_active_tasks`` / ``max_active_runs``)
+        only override Airflow's defaults when the flow actually sets them."""
         cfg = self.config
         kwargs = dict(
             dag_id=cfg.name,
             schedule=self._schedule(),
-            start_date=pendulum.datetime(2024, 1, 1, tz=cfg.timezone),
+            start_date=pendulum.datetime(*_DAG_START_DATE, tz=cfg.timezone),
             catchup=False,
             tags=[self.kind, *cfg.tags],
             default_args=self._default_args(),
         )
-        # DAG-level limits: only override Airflow's defaults when the flow sets them.
         if cfg.max_active_tasks is not None:
             kwargs["max_active_tasks"] = cfg.max_active_tasks
         if cfg.max_active_runs is not None:
@@ -100,6 +107,9 @@ class DagBuilder:
         return DAG(**kwargs)
 
     def build(self) -> DAG:
+        """Build the DAG from the parsing context. When ``task_id`` is set (worker parse of
+        one precise task) only that task is built; otherwise it is a normal scheduler parse,
+        so the mother builds ``start``/``end`` plus every kind task and wires them."""
         parsing_context = get_parsing_context()
 
         with self._dag:
@@ -107,11 +117,8 @@ class DagBuilder:
             task_id = parsing_context.task_id
 
             if task_id is not None:
-                # Parsing triggered for one precise task: build only that task.
                 tasks[task_id] = self._build_task(task_id)
             else:
-                # Normal scheduler parse: build the whole DAG. The mother imposes a
-                # start and an end task on every DAG; the kind fills in between.
                 tasks["start"] = self._build_task("start")
                 tasks["end"] = self._build_task("end")
                 for task_id in self.task_ids:
@@ -139,7 +146,8 @@ class DagBuilder:
     def set_dependencies(self, tasks: dict) -> None:
         """Wire the kind's internal edges, then automatically connect ``start`` to the
         entry task(s) and the exit task(s) to ``end``. Subclasses never mention start/end:
-        the mother injects those edges so no implementation has to repeat them."""
+        the mother injects those edges so no implementation has to repeat them. An entry
+        task has no internal upstream; an exit task has no internal downstream."""
         deps = self.get_dependencies()
         for upstream, downstream in deps:
             tasks[upstream] >> tasks[downstream]
@@ -147,14 +155,14 @@ class DagBuilder:
         has_upstream = {down for _, down in deps}
         has_downstream = {up for up, _ in deps}
         for task_id in self.task_ids:
-            if task_id not in has_upstream:      # no internal upstream -> an entry task
+            if task_id not in has_upstream:
                 tasks["start"] >> tasks[task_id]
-            if task_id not in has_downstream:    # no internal downstream -> an exit task
+            if task_id not in has_downstream:
                 tasks[task_id] >> tasks["end"]
 
-    # --- the subclass implements these -------------------------------------
     @property
     def task_ids(self) -> list[str]:
+        """The kind's task ids (implemented by the subclass)."""
         raise NotImplementedError("a flow-kind builder must define the task_ids property")
 
     def make_task(self, task_id: str):

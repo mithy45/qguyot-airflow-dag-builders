@@ -165,7 +165,8 @@ On GCP the sync is usually done by CI/CD. Same layout, same code. See a consumer
 
 ## Run it
 
-The config layer is pure Python (standard library only):
+The config layer needs no Airflow — `from_dict`/`validate` are standard library only, and
+`from_json`/`validate_json` add just Jinja2 (for the `{{ env }}` templating):
 
 ```bash
 # Config validation tests — no Airflow needed

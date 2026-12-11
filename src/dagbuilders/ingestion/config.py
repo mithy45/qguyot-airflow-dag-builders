@@ -39,37 +39,40 @@ from dagbuilders.config import DagConfig
 
 @dataclass
 class IngestionConfig(DagConfig):
-    bucket: str = ""               # source GCS bucket
-    glob: str = ""                 # a glob (wildcards) — GCS/BigQuery match it natively
+    """Ingestion config fields (see the module docstring for the ``target`` vs ``sql_params``
+    split). ``glob`` is a glob, not a regex — GCS/BigQuery match it natively. ``transform_sql``
+    is required; ``check_sql`` only when ``enable_check``; both are read once from the flow
+    folder and held in memory, so the builder opens no file at build time."""
+
+    bucket: str = ""
+    glob: str = ""
     file_format: str = "CSV"
-    # load_raw's own destination: {"project": ..., "dataset": ..., "table": ...} — table is
-    # the raw staging's base name (no wildcard); the builder appends "_{{ ds_nodash }}".
     target: dict = field(default_factory=dict)
-    # Injected as-is into the SQL tasks' Jinja params: {"target": {...}, "source": {...}}.
     sql_params: dict = field(default_factory=dict)
     enable_check: bool = False
-    # Read once from the flow folder, kept in memory — the builder opens no file at build time.
-    transform_sql: str | None = None   # from transform.sql (required)
-    check_sql: str | None = None       # from check.sql (required only when enable_check)
+    transform_sql: str | None = None
+    check_sql: str | None = None
 
-    def __post_init__(self) -> None:
-        super().__post_init__()
+    def _errors(self) -> list[str]:
+        """Collect ingestion's own validation errors on top of the base ones. ``sql_params``
+        is deliberately not validated — it is injected into the SQL as-is, so whatever the
+        flow gets wrong there is the flow's problem, not the config's."""
+        errors = super()._errors()
         missing = [k for k in ("bucket", "glob") if not getattr(self, k)]
         if missing:
-            raise ValueError(
+            errors.append(
                 "config error: " + ", ".join(f"'{k}'" for k in missing) + " required for an ingestion flow"
             )
         if not all(self.target.get(f) for f in ("project", "dataset", "table")):
-            raise ValueError("config error: 'target' needs 'project', 'dataset' and 'table'")
-        # sql_params itself is not validated — it's injected into the SQL as-is, and
-        # whatever the flow gets wrong there is the flow's problem, not the config's.
+            errors.append("config error: 'target' needs 'project', 'dataset' and 'table'")
         if not self.transform_sql:
-            raise ValueError(
+            errors.append(
                 "config error: transform.sql content is missing "
                 "(build the config with from_dict(..., base_dir=<flow dir>))"
             )
         if self.enable_check and not self.check_sql:
-            raise ValueError("config error: enable_check is set but check.sql content is missing")
+            errors.append("config error: enable_check is set but check.sql content is missing")
+        return errors
 
     @classmethod
     def from_dict(cls, data: dict, base_dir=None) -> "IngestionConfig":
@@ -82,19 +85,20 @@ class IngestionConfig(DagConfig):
         ingestion = data.get("ingestion", {}) or {}
         enable_check = bool(ingestion.get("enable_check", False))
 
-        def read_sql(filename: str) -> str:
+        def read_sql(filename: str) -> str | None:
+            """Return the file's content, or None when it (or ``base_dir``) is missing. The
+            missing-content error is raised with every other error by ``_errors``, so SQL
+            presence is validated like any other field instead of blowing up fail-fast here."""
             if base_dir is None:
-                raise ValueError(f"config error: no flow directory given to read {filename}")
+                return None
             path = Path(base_dir) / filename
-            if not path.is_file():
-                raise ValueError(f"config error: {filename} not found at '{path}'")
-            return path.read_text()
+            return path.read_text(encoding="utf-8") if path.is_file() else None
 
         transform_sql = read_sql("transform.sql")
         check_sql = read_sql("check.sql") if enable_check else None
 
         return cls(
-            **cls._base_fields(data),          # common fields + the resources block (base class)
+            **cls._base_fields(data),
             bucket=ingestion.get("bucket", ""),
             glob=ingestion.get("glob", ""),
             file_format=ingestion.get("file_format", "CSV"),
